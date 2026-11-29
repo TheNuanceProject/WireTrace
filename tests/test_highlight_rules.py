@@ -74,7 +74,7 @@ def test_rules_survive_a_round_trip_through_the_config() -> None:
     assert HighlightStore(config).rules() == (HighlightRule("boot", 3), HighlightRule("panic", 1))
 
 
-@pytest.mark.parametrize("stored", ["{not json", "[" * 100_000])
+@pytest.mark.parametrize("stored", ["{not json", pytest.param("[" * 100_000, id="nested too deep")])
 def test_unreadable_stored_rules_are_ignored(stored: str) -> None:
     config = FakeConfig()
     config.set(SECTION, KEY, stored)

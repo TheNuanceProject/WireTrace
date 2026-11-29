@@ -836,6 +836,9 @@ class TestThinnedLines:
         qapp.processEvents()
         _button(view, "Pause").click()
         view._redraw(force=True)
+        # The figures beside the chart follow their own timer; bring them up
+        # to date here, so the test never depends on that timer having fired.
+        view._update_figures()
         qapp.processEvents()
         yield view
         view.shutdown()
@@ -968,15 +971,17 @@ class TestOwnWindow:
         assert not view._timer.isActive() and not view._stats_timer.isActive()
         assert tab.plot.engine._active is False
 
-    def test_close_button_closes_the_plot_in_its_own_window(self, qapp, tab):
+    def test_in_its_own_window_only_the_window_closes_the_plot(self, qapp, tab):
+        view = tab.findChild(PlotView)
         tab.set_plot_floating(True)
-        window = tab.findChild(PlotWindow)
-
-        tab.findChild(PlotView)._close_btn.click()
         qapp.processEvents()
 
-        assert tab.is_plot_visible() is False
-        assert not window.isVisible()
+        assert view._close_btn.isHidden()
+
+        tab.set_plot_floating(False)
+        qapp.processEvents()
+
+        assert view._close_btn.isVisible()
 
     def test_closing_the_window_closes_the_plot(self, qapp, tab):
         tab.set_plot_floating(True)

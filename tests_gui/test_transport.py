@@ -290,6 +290,9 @@ class TestStallCheck:
     def test_input_collected_between_checks_is_not_a_stall(self, qapp, opened):
         transport, system, master, received = opened
         system.waiting_bytes = 64
+        # This test makes every check itself; a check of the transport's own
+        # timer while it waits for the input would depend on the machine's speed.
+        transport._stall_timer.stop()
 
         for round_ in range(1, 5):
             transport._check_stall()

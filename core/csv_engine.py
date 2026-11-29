@@ -46,11 +46,10 @@ from app.constants import (
     CSV_AUTODETECT_SAMPLE_SIZE,
     CSV_DETECTION_GIVE_UP_LINES,
     CSV_ROW_MIN_COLUMN_FRACTION,
-    STRUCTURE_KEY_MAX_LENGTH,
     STRUCTURE_MAX_LINE_CHARACTERS,
     CSVMode,
 )
-from core.structure import select_common_keys
+from core.structure import KEY_PATTERN, columns_per_line, select_common_keys
 
 logger = logging.getLogger(__name__)
 
@@ -71,14 +70,9 @@ _CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
 # exported unchanged and stays a number in the spreadsheet.
 _PLAIN_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 
-# ``key: value`` or ``key=value``. A key starts with a letter or an
-# underscore, which keeps clock times such as ``12:30:45`` from being
-# read as a key and a value. It starts at the beginning of a word and
-# has a bounded length, so the time spent on a line grows with the
-# line's length and not with its square, whatever the line contains.
-_KV_PATTERN = re.compile(
-    rf"(?<!\w)([A-Za-z_][\w ]{{0,{STRUCTURE_KEY_MAX_LENGTH - 1}}}?)\s*[:=]\s*([^\s,;]+)",
-)
+# ``key: value`` or ``key=value``, the key by the rule the plot uses
+# (``core.structure.KEY_PATTERN``).
+_KV_PATTERN = re.compile(rf"{KEY_PATTERN}\s*[:=]\s*([^\s,;]+)")
 
 
 class CSVEngine:
@@ -121,11 +115,11 @@ class CSVEngine:
 
     def detect_mode(self, lines: list[str]) -> CSVMode:
         """Decide the mode from a sample of lines and settle on it."""
-        columns = self._detect_columns(lines)
-        if columns:
-            self._settle(CSVMode.AUTO, columns)
+        found = self._detect_columns(lines)
+        if found:
+            self._settle(CSVMode.AUTO, *found)
         else:
-            self._settle(CSVMode.RAW, [])
+            self._settle(CSVMode.RAW, [], 0)
         return self._mode
 
     def feed(self, timestamp: str, line: str) -> list[str]:
@@ -144,11 +138,11 @@ class CSVEngine:
         if held % CSV_AUTODETECT_SAMPLE_SIZE != 0:
             return []
 
-        columns = self._detect_columns(self._recent_sample())
-        if columns:
-            self._settle(CSVMode.AUTO, columns)
+        found = self._detect_columns(self._recent_sample())
+        if found:
+            self._settle(CSVMode.AUTO, *found)
         elif held >= CSV_DETECTION_GIVE_UP_LINES:
-            self._settle(CSVMode.RAW, [])
+            self._settle(CSVMode.RAW, [], 0)
         else:
             return []
         return self._release_held()
@@ -161,13 +155,13 @@ class CSVEngine:
         """
         if self._detection_complete:
             return []
-        columns = self._detect_columns(self._recent_sample())
-        if not columns:
-            columns = self._detect_columns([line for _, line in self._held])
-        if columns:
-            self._settle(CSVMode.AUTO, columns)
+        found = self._detect_columns(self._recent_sample())
+        if not found:
+            found = self._detect_columns([line for _, line in self._held])
+        if found:
+            self._settle(CSVMode.AUTO, *found)
         else:
-            self._settle(CSVMode.RAW, [])
+            self._settle(CSVMode.RAW, [], 0)
         return self._release_held()
 
     # ── Internal: Detection ──────────────────────────────────────────────
@@ -175,11 +169,13 @@ class CSVEngine:
     def _recent_sample(self) -> list[str]:
         return [line for _, line in self._held[-CSV_AUTODETECT_SAMPLE_SIZE:]]
 
-    def _settle(self, mode: CSVMode, columns: list[str]) -> None:
+    def _settle(self, mode: CSVMode, columns: list[str], per_line: int) -> None:
+        """Settle ``mode`` with ``columns``, of which a line usually
+        carries ``per_line``."""
         self._mode = mode
         self._columns = list(columns)
         self._min_columns_per_row = max(
-            1, math.ceil(len(columns) * CSV_ROW_MIN_COLUMN_FRACTION),
+            1, math.ceil(per_line * CSV_ROW_MIN_COLUMN_FRACTION),
         )
         self._detection_complete = True
         logger.info("CSV structure settled: %s, %d columns", mode.name, len(columns))
@@ -194,8 +190,9 @@ class CSVEngine:
         return rows
 
     @staticmethod
-    def _detect_columns(lines: list[str]) -> list[str] | None:
-        """Return the column names found in ``lines``, or None."""
+    def _detect_columns(lines: list[str]) -> tuple[list[str], int] | None:
+        """Return the column names found in ``lines`` and how many of
+        them a line usually carries, or None."""
         if not lines:
             return None
 
@@ -206,14 +203,17 @@ class CSVEngine:
         ]
         columns = select_common_keys(json_keys, len(lines))
         if columns:
-            return columns
+            return columns, columns_per_line(json_keys, columns)
 
         kv_keys = [
             [key.strip() for key, _ in matches]
             for line in lines
             if (matches := _KV_PATTERN.findall(line, 0, STRUCTURE_MAX_LINE_CHARACTERS))
         ]
-        return select_common_keys(kv_keys, len(lines))
+        columns = select_common_keys(kv_keys, len(lines))
+        if columns:
+            return columns, columns_per_line(kv_keys, columns)
+        return None
 
     @staticmethod
     def _parse_json_object(line: str) -> dict | None:

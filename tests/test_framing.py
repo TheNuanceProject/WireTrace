@@ -105,6 +105,33 @@ class TestLineFramerLongLines:
         assert framer.feed(b"\n\n") == [b"ef", b""]
 
 
+    def test_a_long_line_that_arrives_whole_is_cut_as_one_that_arrives_in_parts(self):
+        whole = LineFramer(max_line_bytes=4)
+        assert whole.feed(b"abcdefghij\nnext\n") == [b"abcd", b"efgh", b"ij", b"next"]
+        in_parts = LineFramer(max_line_bytes=4)
+        assert [*in_parts.feed(b"abcdef"), *in_parts.feed(b"ghij\nnext\n")] == [b"abcd", b"efgh", b"ij", b"next"]
+
+    def test_a_long_line_of_an_exact_multiple_has_no_empty_piece(self):
+        framer = LineFramer(max_line_bytes=4)
+        assert framer.feed(b"abcdefgh\r\n") == [b"abcd", b"efgh"]
+
+    def test_any_chunking_cuts_long_lines_the_same_way(self):
+        stream = (b"x" * 11 + b"\n" + b"short\r\n" + b"y" * 8 + b"\r" + b"\n") * 10
+        expected = LineFramer(max_line_bytes=4).feed(stream)
+        assert all(len(line) <= 4 for line in expected)
+        rng = random.Random(11)
+        for _ in range(50):
+            framer = LineFramer(max_line_bytes=4)
+            lines: list[bytes] = []
+            position = 0
+            while position < len(stream):
+                size = rng.randint(1, 13)
+                lines.extend(framer.feed(stream[position:position + size]))
+                position += size
+            lines.extend(framer.flush())
+            assert lines == expected
+
+
 class TestHexFramer:
     def test_full_rows_and_running_offset(self):
         framer = HexFramer(bytes_per_row=4)

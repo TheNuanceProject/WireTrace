@@ -24,9 +24,9 @@ from PySide6.QtWidgets import QApplication
 import updater.usage as usage_module
 from app.config import ConfigManager
 from app.constants import (
+    DELETION_CONFIRM_AFTER_S,
+    DELETION_RETRY_S,
     USAGE_DAY_CHANGE_DELAY_S,
-    USAGE_DELETION_CONFIRM_AFTER_S,
-    USAGE_DELETION_RETRY_S,
     USAGE_REPORT_MAX_AGE_DAYS,
     USAGE_SEND_SPACING_MIN_S,
     DisplayMode,
@@ -145,7 +145,7 @@ def _send_now(qapp: QApplication, statistics: UsageStatistics, server: ReportSer
 
 
 def _deliver_deletions(qapp: QApplication, statistics: UsageStatistics, server: ReportServer, count: int):
-    statistics._send_deletions()
+    statistics._deletions.send_due()
     wait_until(qapp, lambda: len(server.requests) >= count and not statistics.sending)
     qapp.processEvents()
 
@@ -478,7 +478,7 @@ class TestKeptSafe:
             ' "deletions": [{"installation": "00112233445566778899aabbccddeeff", "first_delivered": "soon"}]}',
             '{"format": 2, "installation": null, "notes": null, "waiting": [], "deletions": [],'
             ' "runs": {"../../etc": "2026-10-13"}}',
-            "[" * 100_000,
+            pytest.param("[" * 100_000, id="nested too deep"),
         ],
     )
     def test_a_damaged_or_altered_file_starts_again_and_never_fails(self, usage, config, content):
@@ -676,28 +676,28 @@ class TestTheDeletionRequest:
         assert server.deletions() == [{"installation": made}]
         assert server.reports() == []
         assert _stored(usage)["deletions"] == [{"installation": made, "first_delivered": clock.now.isoformat()}]
-        assert usage._deletion_retry.isActive()
-        assert usage._deletion_retry.interval() == USAGE_DELETION_CONFIRM_AFTER_S * 1000
+        assert usage._deletions.timer.isActive()
+        assert usage._deletions.timer.interval() == DELETION_CONFIRM_AFTER_S * 1000
 
-        clock.now += timedelta(seconds=USAGE_DELETION_CONFIRM_AFTER_S)
+        clock.now += timedelta(seconds=DELETION_CONFIRM_AFTER_S)
         _deliver_deletions(qapp, usage, server, 2)
 
         assert server.deletions() == [{"installation": made}, {"installation": made}]
         assert not usage.path.exists()
-        assert not usage._deletion_retry.isActive()
+        assert not usage._deletions.timer.isActive()
 
     def test_is_not_delivered_the_second_time_too_soon(self, qapp, usage, clock, server):
         usage.set_enabled(True)
         usage.set_enabled(False)
         _deliver_deletions(qapp, usage, server, 1)
 
-        clock.now += timedelta(seconds=USAGE_DELETION_CONFIRM_AFTER_S - 1)
-        usage._send_deletions()
+        clock.now += timedelta(seconds=DELETION_CONFIRM_AFTER_S - 1)
+        usage._deletions.send_due()
         qapp.processEvents()
 
         assert len(server.deletions()) == 1
         assert usage.pending_deletions() != []
-        assert usage._deletion_retry.interval() == 1000
+        assert usage._deletions.timer.interval() == 1000
 
     @pytest.mark.parametrize("failure", ["unreachable", "server error"])
     def test_is_kept_and_tried_again_when_not_delivered(self, qapp, usage, server, failure):
@@ -711,8 +711,8 @@ class TestTheDeletionRequest:
         _deliver_deletions(qapp, usage, server, 1)
 
         assert len(usage.pending_deletions()) == 1
-        assert usage._deletion_retry.isActive()
-        assert usage._deletion_retry.interval() == USAGE_DELETION_RETRY_S * 1000
+        assert usage._deletions.timer.isActive()
+        assert usage._deletions.timer.interval() == DELETION_RETRY_S * 1000
 
     def test_is_tried_again_at_the_next_start(self, qapp, make_usage, server):
         first = make_usage()

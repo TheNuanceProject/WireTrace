@@ -1,19 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Make and read the keys that update manifests are signed with.
+"""Make and read the keys that update manifests and messages are signed with.
 
 An installed WireTrace acts on an update manifest only if it carries a
 signature from a key whose public half is in ``UPDATE_PUBLIC_KEYS`` in
-``version.py``. The private half is made here, protected by a
-passphrase, and written to a file the maintainer keeps. It must
-never be put in the repository, on GitHub or in a build.
+``version.py``, and shows messages only from a key in
+``MESSAGES_PUBLIC_KEYS``; the two never share a key. The private half is
+made here, protected by a passphrase, and written to a file the
+maintainer keeps. It must never be put in the repository, on GitHub or
+in a build.
 
-Two keys are made, each in its own run: one to work with, and a spare
-kept somewhere else. If the working key is lost, the spare signs the
-release that replaces it.
+Two keys of each kind are made, each in its own run: one to work with,
+and a spare kept somewhere else. If the working key is lost, the spare
+takes its place.
+
+The update server signs messages itself, so the working messages key is
+also handed to it as a Worker secret. ``worker-secret`` writes the key in
+the form the server reads to a pipe, never to the screen.
 
 Usage:
-    python tools/release_keys.py new PATH     # make a key and write it to PATH
-    python tools/release_keys.py show PATH    # print the public half of the key at PATH
+    python tools/release_keys.py new PATH            # make a key and write it to PATH
+    python tools/release_keys.py show PATH           # print the public half of the key at PATH
+    python tools/release_keys.py worker-secret PATH  # pipe the key at PATH to wrangler secret put
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
+import json
 import os
 import sys
 from pathlib import Path
@@ -110,6 +118,19 @@ def load_key(path: Path, passphrase: str) -> Ed25519PrivateKey:
     return key
 
 
+def _base64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def worker_secret(key: Ed25519PrivateKey) -> str:
+    """``key`` as a JSON Web Key, as the update server reads its messages
+    signing key."""
+    private = key.private_bytes(
+        serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption(),
+    )
+    return json.dumps({"kty": "OKP", "crv": "Ed25519", "d": _base64url(private), "x": _base64url(public_bytes(key))})
+
+
 def describe(key: Ed25519PrivateKey) -> str:
     return f"Key id:      {key_id(public_bytes(key))}\nPublic key:  {public_text(key)}"
 
@@ -124,7 +145,11 @@ def _ask_new_passphrase() -> str:
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, text in (("new", "make a key"), ("show", "print the public half of a key")):
+    for name, text in (
+        ("new", "make a key"),
+        ("show", "print the public half of a key"),
+        ("worker-secret", "write a messages key to a pipe, for wrangler secret put"),
+    ):
         command = commands.add_parser(name, help=text)
         command.add_argument("path", type=Path, help="the file of the private key")
     options = parser.parse_args(arguments)
@@ -135,9 +160,15 @@ def main(arguments: list[str] | None = None) -> int:
             print(f"\nThe private key was written to {options.path.resolve()}")
             print("Keep the file safe, and the passphrase apart from it. Neither can be recovered.\n")
             print(describe(key))
-            print("\nAdd the public key to UPDATE_PUBLIC_KEYS in version.py.")
-        else:
+            print("\nAdd the public key to UPDATE_PUBLIC_KEYS or MESSAGES_PUBLIC_KEYS in version.py.")
+        elif options.command == "show":
             print(describe(load_key(options.path, getpass.getpass("Passphrase: "))))
+        else:
+            if sys.stdout.isatty():
+                raise SigningKeyError("the key is written only to a pipe, such as | npx wrangler secret put MESSAGES_SIGNING_KEY")
+            secret = worker_secret(load_key(options.path, getpass.getpass("Passphrase: ")))
+            sys.stdout.write(secret)
+            sys.stdout.flush()
     except SigningKeyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

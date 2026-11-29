@@ -7,12 +7,13 @@ from __future__ import annotations
 import pytest
 
 from app.constants import (
+    COUNT_DAYS_KEPT_MONTHS,
+    COUNT_NUMBER_MONTHS,
+    COUNT_RECORD_IDLE_MONTHS,
+    COUNT_RECORD_MAX_MONTHS,
     DIAGNOSTIC_LOG_TOTAL_BYTES,
-    UPDATE_CHANGE_HEADER,
-    UPDATE_CHECK_INTERVAL_HOURS,
-    UPDATE_LAST_CHECK_HEADER,
-    UPDATE_LAST_VERSION_HEADER,
-    UPDATE_UNKNOWN_UNTIL_HEADER,
+    UPDATE_COUNTED_BEFORE_HEADER,
+    UPDATE_INSTALLATION_HEADER,
     USAGE_DELETION_COMPLETE_DAYS,
     USAGE_RECORDS_KEPT_MONTHS,
 )
@@ -25,7 +26,7 @@ from app.privacy_policy import (
     to_html,
     to_plain_text,
 )
-from updater.version_change import prepare
+from updater.installation_count import check_headers
 from version import APP_AUTHOR, APP_DEVELOPER, APP_MAINTAINER_EMAIL
 
 _HEAD = "# Privacy policy\n\nLast updated 19 November 2026\n\n## 1. Who we are\n\n"
@@ -128,18 +129,6 @@ class TestShowing:
             assert mark not in text
 
 
-#: The preferences' Updates section as each kind of check finds it: the
-#: first check, an unchanged version, an unknown one, a change, and a
-#: change after a check whose version was not recorded.
-_EVERY_KIND_OF_CHECK = (
-    {},
-    {"last_check_day": "20000", "last_check_version": "2.3.0@20000"},
-    {"last_check_day": "20000"},
-    {"last_check_day": "20000", "last_check_version": "2.2.0@20000"},
-    {"last_check_day": "20000", "last_check_version": "2.2.0@20000", "unknown_until": "19990"},
-)
-
-
 class TestHeldToTheCode:
     """What the policy says against what the code sends and keeps."""
 
@@ -152,31 +141,41 @@ class TestHeldToTheCode:
             assert stated in text
 
     def test_names_everything_an_update_check_sends(self, text):
-        assert f"every {UPDATE_CHECK_INTERVAL_HOURS} hours" in text
         assert ("Each check states the WireTrace version, operating system, processor type, how "
-                "WireTrace was installed, and the date of its previous check.") in text
-        assert "A check contains no identifier" in text
+                "WireTrace was installed and whether the installation has been counted before, and "
+                "carries a random number made on your computer, so that each installation is "
+                "counted once.") in text
+        assert "A check contains no information about you, your devices or your data." in text
+        assert "Automatic checks are off until you turn them on." in text
+        assert f"WireTrace makes a new one every {COUNT_NUMBER_MONTHS} months" in text
 
     def test_names_every_header_a_check_can_send(self, text):
         # What each header a check sends is called in the policy. A header
         # added to the check fails here until the policy names it.
         named = {
-            UPDATE_LAST_CHECK_HEADER: "the date of its previous check",
-            UPDATE_LAST_VERSION_HEADER: "the version it changed from",
-            UPDATE_CHANGE_HEADER: "a random number used only to count that change once, until one of them is counted",
-            UPDATE_UNKNOWN_UNTIL_HEADER: "they also state the date of the last such check",
+            UPDATE_INSTALLATION_HEADER: "carries a random number made on your computer",
+            UPDATE_COUNTED_BEFORE_HEADER: "whether the installation has been counted before",
         }
-        sent: set[str] = set()
-        for stored in _EVERY_KIND_OF_CHECK:
-            check, _ = prepare(stored, "2.3.0", make_token=lambda: "ab" * 16)
-            sent.update(check.headers)
+        sent = set(check_headers("ab" * 16, counted_before=True))
 
         assert sent == set(named)
         for header, words in named.items():
             assert words in text, header
-        assert "by an update or by a return to an earlier version" in text
+
+    def test_names_what_versions_before_this_one_send(self, text):
+        assert ("Versions of WireTrace before 2.3 send no number. Their checks state the dates of "
+                "earlier checks and, after the version has changed, the version it changed from, "
+                "with a random number used only to count that change once.") in text
+
+    def test_says_messages_are_fetched_with_nothing_about_the_user(self, text):
+        assert "The request carries no number and nothing about you" in text
+        assert f"Daily counts of message fetches: {COUNT_DAYS_KEPT_MONTHS} months." in text
 
     def test_names_how_long_everything_is_kept(self, text):
+        assert (f"otherwise {COUNT_RECORD_IDLE_MONTHS} months after the installation's latest check, "
+                f"and in any case {COUNT_RECORD_MAX_MONTHS} months after its first") in text
+        assert f"Daily totals of installations, with no number: {COUNT_DAYS_KEPT_MONTHS} months." in text
+        assert f"deleted {COUNT_RECORD_IDLE_MONTHS} months after its latest check" in text
         assert f"Usage statistics reports: {USAGE_RECORDS_KEPT_MONTHS} months" in text
         assert f"from all backups within {USAGE_DELETION_COMPLETE_DAYS} days" in text
         assert ("Records of version changes (the version changed from and to, their dates and the "

@@ -15,12 +15,14 @@ from pathlib import Path
 
 import pytest
 
+from app.constants import INSTALLER_RETIRED_UPDATE_CHECK_KEY, INSTALLER_UPDATE_CHECK_KEY
 from app.privacy_policy import POLICY_FILENAME, load_policy, to_plain_text
-from updater.install import UPDATE_CHECK_OPTION
 from version import (
     APP_MAINTAINER_EMAIL,
     APP_NAME,
     APP_VERSION,
+    UPDATE_CHECK_EXPLANATION,
+    UPDATE_CHECK_OPTION,
     WINDOWS_INSTALLER_NAME,
 )
 
@@ -456,11 +458,20 @@ class TestTheWindowsInstaller:
         assert self._definitions(tmp_path)["UpdateOption"] == UPDATE_CHECK_OPTION
         assert 'Description: "{#UpdateOption}"' in INSTALLER_SCRIPT
 
-    def test_the_update_check_is_ticked_unless_it_is_unticked(self):
+    def test_the_update_check_is_unticked_until_it_is_ticked(self):
         task = next(
-            line for line in INSTALLER_SCRIPT.splitlines() if line.startswith('Name: "updatecheck"')
+            line for line in INSTALLER_SCRIPT.splitlines() if line.startswith('Name: "automaticupdates";')
         )
-        assert "unchecked" not in task
+        assert "Flags: unchecked" in task
+
+    def test_the_tasks_page_says_what_checking_for_new_versions_does(self, tmp_path):
+        assert self._definitions(tmp_path)["UpdateExplanation"] == UPDATE_CHECK_EXPLANATION
+        assert "SelectTasksLabel2=" in INSTALLER_SCRIPT and "{#UpdateExplanation}" in INSTALLER_SCRIPT
+
+    def test_an_explanation_with_a_placeholder_mark_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(build, "UPDATE_CHECK_EXPLANATION", "100% sure")
+        with pytest.raises(build.BuildError):
+            self._definitions(tmp_path)
 
     def test_the_installer_shows_the_privacy_policy_before_installing(self, tmp_path):
         assert "InfoBeforeFile={#PrivacyFile}" in INSTALLER_SCRIPT
@@ -484,8 +495,27 @@ class TestTheWindowsInstaller:
                                'Key: "{#ChoicesKey}"')
         ]
         assert len(recorded) == 2
-        assert 'String: "true";  Tasks: updatecheck;' in recorded[0]
-        assert 'String: "false"; Tasks: not updatecheck;' in recorded[1]
+        assert 'String: "true";  Tasks: automaticupdates;' in recorded[0]
+        assert 'String: "false"; Tasks: not automaticupdates;' in recorded[1]
+
+    def test_the_task_is_named_apart_from_the_one_earlier_versions_offered(self):
+        # Setup shows a task as the previous installation left it, so the
+        # name of the task earlier versions offered, ticked by default
+        # there, must never return.
+        assert 'Name: "updatecheck"' not in INSTALLER_SCRIPT
+
+    def test_the_option_is_offered_until_this_choice_is_recorded(self, tmp_path):
+        # A file of an earlier version holds only the retired key, so the
+        # option is offered once to an installation updated from it.
+        definitions = self._definitions(tmp_path)
+        assert definitions["ChoicesKey"] == INSTALLER_UPDATE_CHECK_KEY
+        assert definitions["RetiredChoicesKey"] == INSTALLER_RETIRED_UPDATE_CHECK_KEY != INSTALLER_UPDATE_CHECK_KEY
+        assert "Result := IniKeyExists('{#ChoicesSection}', '{#ChoicesKey}', ChoicesPath);" in INSTALLER_SCRIPT
+
+    def test_the_retired_key_is_removed_once_installed(self):
+        assert ("if CurStep = ssPostInstall then\n"
+                "    DeleteIniEntry('{#ChoicesSection}', '{#RetiredChoicesKey}', ChoicesPath);"
+                in INSTALLER_SCRIPT)
 
 
 class TestTheAppImage:

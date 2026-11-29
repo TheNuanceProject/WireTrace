@@ -266,3 +266,49 @@ class TestPlotProfilePersistenceIsAtomic:
         with open(target, encoding="utf-8") as f:
             assert f.read() == "original"
         assert _left_over(target) == []
+
+
+class TestSettingsAnotherWindowSaved:
+    """Each window reads the preferences at start; the update settings are
+    taken again from the file before they are acted on."""
+
+    def test_a_setting_saved_by_another_window_is_taken(self, cfg):
+        cfg.check_updates_on_startup = False
+        cfg.save()
+        other = ConfigManager()
+        other.check_updates_on_startup = True
+        other.save()
+
+        cfg.refresh(config_module.UPDATE_SETTINGS)
+
+        assert cfg.check_updates_on_startup is True
+
+    def test_a_change_made_here_and_not_yet_saved_is_kept(self, cfg):
+        cfg.show_messages = True
+        cfg.save()
+        cfg.show_messages = False                 # not yet saved
+
+        cfg.refresh(config_module.UPDATE_SETTINGS)
+
+        assert cfg.show_messages is False
+
+    def test_settings_not_named_are_left_as_read(self, cfg):
+        cfg.theme = "light"
+        cfg.save()
+        other = ConfigManager()
+        other.theme = "dark"
+        other.save()
+
+        cfg.refresh(config_module.UPDATE_SETTINGS)
+
+        assert cfg.theme == "light"
+
+    def test_an_unreadable_file_leaves_the_settings_as_they_are(self, cfg):
+        cfg.check_updates_on_startup = True
+        cfg.save()
+        with open(_config_path(cfg), "w", encoding="utf-8") as file:
+            file.write("[General\nnot a preferences file")
+
+        cfg.refresh(config_module.UPDATE_SETTINGS)
+
+        assert cfg.check_updates_on_startup is True

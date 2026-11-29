@@ -15,7 +15,7 @@ No other module defines version or identity constants.
 # ── Application Identity ─────────────────────────────────────────────────────
 
 APP_NAME = "WireTrace"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 APP_DESCRIPTION = "Professional Serial Data Monitor"
 APP_AUTHOR = "The Nuance Project"
 APP_DEVELOPER = "Mohamad Shahin Ambalatha Kandy"
@@ -31,6 +31,15 @@ APP_MAINTAINER_EMAIL = "shahin@thenuanceproject.com"
 
 UPDATE_BASE_URL = "https://thenuanceproject.com/updates"
 
+# The option of automatic update checks, and what it does, as the Windows
+# installer, Preferences and the user guide all word it.
+UPDATE_CHECK_OPTION = f"Check for new versions of {APP_NAME} automatically"
+UPDATE_CHECK_EXPLANATION = (
+    f"{APP_NAME} looks for new versions on its own and offers them to you. Every update "
+    "check carries a random number made on this computer, so each installation is "
+    "counted once."
+)
+
 # The signed manifest that versions from 2.0 read. See updater/manifest.py.
 UPDATE_MANIFEST_URL = f"{UPDATE_BASE_URL}/wiretrace/manifest.json"
 
@@ -39,6 +48,26 @@ UPDATE_MANIFEST_URL = f"{UPDATE_BASE_URL}/wiretrace/manifest.json"
 # updater/usage.py.
 USAGE_REPORT_URL = f"{UPDATE_BASE_URL}/wiretrace/usage"
 USAGE_DELETE_URL = f"{UPDATE_BASE_URL}/wiretrace/usage/delete"
+
+# Where a check that carries this installation's number is sent: the
+# server answers it with the manifest above, and never passes it on to
+# the website.
+UPDATE_COUNTED_CHECK_URL = f"{UPDATE_BASE_URL}/wiretrace/usage/count/check"
+
+# Where the request to delete this installation's count record is sent,
+# when it renews its number or replaces a count file it could not read.
+# See updater/installation_count.py.
+COUNT_DELETE_URL = f"{UPDATE_BASE_URL}/wiretrace/usage/count/delete"
+
+# The signed feed of messages from The Nuance Project, and the public keys
+# it may be signed with: Ed25519, 32 bytes each, in base64, made by
+# tools/release_keys.py like the update keys but never the same keys. A
+# packaged build must hold at least one. See updater/messages.py.
+MESSAGES_URL = f"{UPDATE_BASE_URL}/wiretrace/messages.json"
+MESSAGES_PUBLIC_KEYS: tuple[str, ...] = (
+    "VLJXqDGkiEG7zJwcfy5Umty+dZ3RxZG9O1OTu3Zu7Lk=",
+    "Nn0sq4b3X9epuIPPIJFcT3N3KIFq4cQlFLCuhR1nXeI=",
+)
 
 # The unsigned manifest that 1.x versions read. This version never reads
 # it; the release tools write it so that 1.x users are told about 2.0.
@@ -73,6 +102,10 @@ APP_SUPPORT_URL = "https://github.com/sponsors/shahin-hashim"
 # Where the source lives, and where a problem can be reported
 APP_REPOSITORY_URL = "https://github.com/TheNuanceProject/WireTrace"
 APP_ISSUES_URL = f"{APP_REPOSITORY_URL}/issues"
+# Where Help > Send feedback leads: the website's page that offers a
+# problem report, an idea and email, given the version, system and kind
+# of installation.
+APP_FEEDBACK_URL = f"{APP_WEBSITE}/projects/wiretrace/feedback/"
 
 # Where installers are downloaded from, and the page of one release
 RELEASES_BASE_URL = f"{APP_REPOSITORY_URL}/releases/download"

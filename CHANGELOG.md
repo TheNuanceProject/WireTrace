@@ -5,6 +5,54 @@ Notable changes to WireTrace, by version. Versions follow
 
 ---
 
+## [2.3.0] - 2026-11-30
+
+Automatic update checks by your choice, installations counted one by one,
+messages from The Nuance Project, a feedback page, and more of what
+firmware prints plotted.
+
+### Added
+
+- **Messages.** Short notes from The Nuance Project, such as news of an
+  important fix, come with the automatic update checks while Preferences >
+  Updates and privacy > Show messages is on. Each is verified by its
+  signature, shown once above the tabs, and kept in Help > Messages.
+- **Send feedback.** Help > Send feedback... opens the feedback page, to
+  report a problem, suggest an idea or write an email.
+- **More values plotted.** Values printed one name to a line (`temp: 23`,
+  then `hum: 53`) are read as one reading; a line of one number alone is
+  plotted as ch0; an empty field (`4,,6`), or a separator at the end of a
+  line, leaves only that value out.
+- **Decimal comma.** View > Configure plot... has a Decimal comma choice,
+  kept in the profile, for a board that writes `3,5` for three and a half.
+- **What's new in 2.3**, in the tour.
+
+### Changed
+
+- **Automatic update checks are off until you turn them on:** in the
+  Windows installer, in Preferences > Updates and privacy, or from the
+  reminder WireTrace shows while they are off. This includes updates from
+  2.2. Every update check, automatic or from the Help menu, carries a
+  random number made on this computer, so each installation is counted
+  once. The privacy policy says what is sent and kept.
+- A name in a line (`temp:`) starts with a letter, in any script, or an
+  underscore, for the plot and the CSV log alike.
+- The CSV log writes a row for each line of a reading printed over
+  several lines.
+- Each release carries `user-guide.html` and `line-formats.html`, the
+  user guide and the line format reference the website shows.
+
+### Fixed
+
+- An empty field dropped every value of its line from the plot.
+- Zephyr's timestamp, as in `[00:00:03.234,000]`, added a flat value named
+  `00` to the plot.
+- A line longer than 65,536 bytes that arrived whole between two reads of
+  the port was kept whole. Every line is now cut at that length, however
+  it arrives.
+- The plot in its own window showed a close button of its own beside the
+  window's.
+
 ## [2.2.0] - 2026-11-22
 
 Updates you notice and can undo, a tour of every part of WireTrace, a

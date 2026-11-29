@@ -95,6 +95,13 @@ def test_the_release_names_files_that_exist() -> None:
         assert (ROOT / path).is_file(), path
 
 
+def test_the_release_publishes_the_web_documents_in_its_checksums() -> None:
+    """The website reads the user guide and the line format reference
+    from the release, checked against its SHA256SUMS."""
+    documents = RELEASE.index("python tools/make_web_documents.py release")
+    assert documents < RELEASE.index("python tools/release_manifest.py release")
+
+
 def test_a_release_is_only_ever_created_as_a_draft() -> None:
     created = [line for line in RELEASE.splitlines() if "gh release create" in line]
     assert len(created) == 1

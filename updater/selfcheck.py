@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A check, run by every build, that updates can be verified at all.
+"""A check, run by every build, that updates and messages can be verified.
 
 A build in which the signature library is missing or broken would refuse
 every update, and its users would stay on that build for good. The
 start-up self-check therefore verifies a known signature, and a build
-made for release must also carry at least one key to trust.
+made for release must also carry at least one key to trust for each,
+never the same key for both.
 
 The known signature is test vector 2 of RFC 8032, section 7.1.
 """
@@ -19,7 +20,7 @@ from updater.manifest import (
     key_id,
     verify_envelope,
 )
-from version import UPDATE_PUBLIC_KEYS
+from version import MESSAGES_PUBLIC_KEYS, UPDATE_PUBLIC_KEYS
 
 _VECTOR_PUBLIC_KEY = bytes.fromhex(
     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
@@ -59,3 +60,18 @@ def check_signature_verification() -> int:
     if not trusted and install_channel() != _SOURCE_CHANNEL:
         raise ManifestError("this build trusts no key, so it could never be updated")
     return len(trusted)
+
+
+def check_message_keys() -> int:
+    """Read the keys messages are trusted from. Returns how many.
+
+    Raises:
+        ManifestError: a key cannot be read, is also an update key, or a
+            packaged build trusts none.
+    """
+    keys = {decode_public_key(key) for key in MESSAGES_PUBLIC_KEYS}
+    if keys & {decode_public_key(key) for key in UPDATE_PUBLIC_KEYS}:
+        raise ManifestError("a key messages are trusted from is also an update key")
+    if not keys and install_channel() != _SOURCE_CHANNEL:
+        raise ManifestError("this build trusts no key for messages")
+    return len(keys)

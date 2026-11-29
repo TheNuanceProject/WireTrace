@@ -16,7 +16,7 @@ import io
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -98,11 +98,21 @@ def _new_parser() -> configparser.ConfigParser:
     return configparser.ConfigParser(interpolation=None)
 
 
+#: The settings of update checks and messages, which every WireTrace
+#: window must follow as soon as any of them saves a change.
+UPDATE_SETTINGS: tuple[tuple[str, str], ...] = (
+    ("General", "check_updates_on_startup"),
+    ("Updates", "show_messages"),
+    ("Updates", "reminder_after"),
+)
+
 _DEFAULTS = {
     "General": {
         "settings_version": str(SETTINGS_VERSION),
         "theme": THEME_FOLLOW_SYSTEM,
-        "check_updates_on_startup": "true",
+        # Automatic update checks: off until the user turns them on. A file
+        # that cannot be read never turns them on.
+        "check_updates_on_startup": "false",
         "default_log_directory": "",  # Resolved at runtime via get_default_log_dir()
     },
     "Display": {
@@ -141,24 +151,29 @@ _DEFAULTS = {
         "own_window": "true",
     },
     "Updates": {
-        # Whether the choice made in the Windows installer about update
-        # checks has been looked at. See WireTraceApp._take_over_installer_choice.
-        "installer_choice_read": "false",
-        # What the user answered in the update window, and the day the
-        # server named at the previous check. See updater/update_manager.py.
+        # Whether the choice made in the Windows installer about automatic
+        # update checks has been looked at, by this version or a later one:
+        # a file of an earlier version has no such key, so its choice is
+        # looked at once. See WireTraceApp._take_over_installer_choice.
+        "automatic_choice_read": "false",
+        # Until when the reminder that automatic update checks can be
+        # turned on is put off, in UTC; empty for not put off. See
+        # updater/update_manager.py.
+        "reminder_after": "",
+        # Whether messages from The Nuance Project are fetched with the
+        # automatic update checks and shown. See updater/messages.py.
+        "show_messages": "true",
+        # What the user answered in the update window. See
+        # updater/update_manager.py.
         "skipped_version": "",
         "snoozed_until": "",
         # Since when update checks have failed, with none answered in
         # between, in UTC; empty while they are answered.
         "failing_since": "",
+        # The day of the previous counted check, and the version that made
+        # it with that day. See updater/version_change.py.
         "last_check_day": "",
-        # The version and day of the previous counted check, the last day
-        # of a check whose version was not kept, and the version change
-        # not yet answered, with its one-time number. See
-        # updater/version_change.py.
         "last_check_version": "",
-        "unknown_until": "",
-        "change": "",
         # When the newest update manifest accepted was signed. One signed
         # earlier is refused. See updater/update_manager.py.
         "newest_manifest_signed_at": "",
@@ -406,6 +421,25 @@ class ConfigManager:
         except OSError as e:
             logger.error("Failed to save configuration: %s", described(e))
             return False
+
+    def refresh(self, settings: Iterable[tuple[str, str]]) -> None:
+        """Take each of ``settings``, a section and a key, from the file as
+        it is now, unless it was changed here and not yet saved: settings
+        another WireTrace window may have saved since this one read them.
+        A file that cannot be read leaves them as they are."""
+        on_disk = _new_parser()
+        try:
+            if not on_disk.read(self._config_path, encoding="utf-8"):
+                return
+        except (configparser.Error, OSError, UnicodeDecodeError) as e:
+            logger.warning("Preferences file unreadable (%s); the settings held here are kept", described(e))
+            return
+        for section, key in settings:
+            if (section, key) in self._changed or not on_disk.has_option(section, key):
+                continue
+            if not self._config.has_section(section):
+                self._config.add_section(section)
+            self._config.set(section, key, on_disk.get(section, key))
 
     def _merged_with_file(self) -> configparser.ConfigParser:
         """What the file holds now, with the settings changed here set on
@@ -766,11 +800,22 @@ class ConfigManager:
 
     @property
     def check_updates_on_startup(self) -> bool:
-        return self.get_bool("General", "check_updates_on_startup", fallback=True)
+        """Whether automatic update checks are on. Off unless the user
+        turned them on."""
+        return self.get_bool("General", "check_updates_on_startup", fallback=False)
 
     @check_updates_on_startup.setter
     def check_updates_on_startup(self, value: bool) -> None:
         self.set("General", "check_updates_on_startup", str(value).lower())
+
+    @property
+    def show_messages(self) -> bool:
+        """Whether messages are fetched with the automatic update checks."""
+        return self.get_bool("Updates", "show_messages", fallback=True)
+
+    @show_messages.setter
+    def show_messages(self, value: bool) -> None:
+        self.set("Updates", "show_messages", str(value).lower())
 
     @property
     def usage_statistics(self) -> bool:
@@ -821,11 +866,11 @@ class ConfigManager:
     @property
     def installer_choice_read(self) -> bool:
         """Whether the choice made in the Windows installer has been taken over."""
-        return self.get_bool("Updates", "installer_choice_read", fallback=False)
+        return self.get_bool("Updates", "automatic_choice_read", fallback=False)
 
     @installer_choice_read.setter
     def installer_choice_read(self, value: bool) -> None:
-        self.set("Updates", "installer_choice_read", str(value).lower())
+        self.set("Updates", "automatic_choice_read", str(value).lower())
 
     @property
     def skipped_update_version(self) -> str:
@@ -851,6 +896,21 @@ class ConfigManager:
         self.set("Updates", "snoozed_until", "" if value is None else value.isoformat())
 
     @property
+    def update_reminder_after(self) -> datetime | None:
+        """Until when the reminder about automatic update checks is put
+        off, in UTC, or None."""
+        stored = self.get("Updates", "reminder_after", fallback="")
+        try:
+            moment = datetime.fromisoformat(stored)
+        except ValueError:
+            return None
+        return moment if moment.tzinfo is not None else None
+
+    @update_reminder_after.setter
+    def update_reminder_after(self, value: datetime | None) -> None:
+        self.set("Updates", "reminder_after", "" if value is None else value.isoformat())
+
+    @property
     def update_failing_since(self) -> datetime | None:
         """Since when update checks have failed, with none answered in
         between, in UTC, or None."""
@@ -864,10 +924,6 @@ class ConfigManager:
     @update_failing_since.setter
     def update_failing_since(self, value: datetime | None) -> None:
         self.set("Updates", "failing_since", "" if value is None else value.isoformat())
-
-    def updates_section(self) -> dict[str, str]:
-        """The ``Updates`` settings as this window holds them."""
-        return dict(self._config.items("Updates")) if self._config.has_section("Updates") else {}
 
     @property
     def update_last_check_day(self) -> str:

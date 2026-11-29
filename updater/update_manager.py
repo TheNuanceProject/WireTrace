@@ -6,20 +6,18 @@ Nothing is downloaded here: the update window does that once the user
 has chosen to update.
 
 Automatic checks are made once shortly after start and then once per
-interval for as long as the application stays open, while checks are
-switched on in Preferences. A check the user asks for from the Help menu
-is always made.
+interval for as long as the application stays open, while they are
+switched on. A check the user asks for from the Help menu is always
+made. While automatic checks are off, the user is reminded now and then
+that they can be turned on.
 
 What a check sends is the ``User-Agent`` of ``updater.install`` and the
-day of the previous counted check, as the server itself named it in its
-answer then, or a fixed word on the first check. The same day number is
-given to everyone who checks on that day, so it identifies no one, and
-it lets the server count how many installations are in use without any
-identifier. A day the server names is kept only if it is close to
-today's, so no installation can be handed a number of its own. The
-application's own clock is never sent. A check made by a version other
-than the one that made the previous counted check also names that
-version, with a one-time number for the change (``updater.version_change``).
+number of ``updater.installation_count``. It goes where the update
+server answers itself; when that cannot be reached, the manifest is
+asked for without the number, and the check is not counted. The server
+names its day only when it counted the check; a day close to today's is
+kept (``updater.version_change``). The application's own clock is never
+sent.
 
 "Skip this version" and "Remind later" are kept in the preferences, so
 they hold across restarts.
@@ -44,7 +42,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from app._atomic import atomic_write_bytes
-from app.config import ConfigManager
+from app.config import UPDATE_SETTINGS, ConfigManager
 from app.constants import (
     INSTALLED_MANIFEST_FILENAME,
     MS_PER_HOUR,
@@ -53,6 +51,10 @@ from app.constants import (
     UPDATE_CHECK_STARTUP_DELAY_S,
     UPDATE_CHECKS_FAILING_DAYS,
     UPDATE_MANIFEST_MAX_BYTES,
+    UPDATE_NOT_COUNTED_HEADER,
+    UPDATE_NOT_COUNTED_VALUE,
+    UPDATE_REMINDER_AGAIN_DAYS,
+    UPDATE_REMINDER_LATER_DAYS,
     UPDATE_SERVER_DAY_HEADER,
     UPDATE_SERVER_DAY_TOLERANCE,
     UPDATE_SNOOZE_HOURS,
@@ -61,6 +63,7 @@ from app.constants import (
 from updater.background import Task
 from updater.download import DownloadError, Opener, fetch, remove_legacy_downloads
 from updater.install import user_agent
+from updater.installation_count import InstallationCount
 from updater.manifest import (
     ManifestError,
     Release,
@@ -71,10 +74,13 @@ from updater.manifest import (
     parse_signed_at,
     read_signed_manifest,
 )
-from updater.version_change import Check, counted, prepare, unstated
-from version import APP_VERSION, UPDATE_MANIFEST_URL, UPDATE_PUBLIC_KEYS
+from updater.version_change import counted
+from version import APP_VERSION, UPDATE_COUNTED_CHECK_URL, UPDATE_MANIFEST_URL, UPDATE_PUBLIC_KEYS
 
 logger = logging.getLogger(__name__)
+
+#: The headers of a check that is not counted.
+_NOT_COUNTED = {UPDATE_NOT_COUNTED_HEADER: UPDATE_NOT_COUNTED_VALUE}
 
 
 #: What a check that failed says: what happened and what to do, with the
@@ -138,6 +144,7 @@ class UpdateManager(QObject):
                                          to return to (a Release).
         return_not_found(str):           ``find_return`` found none: why,
                                          and what to do.
+        checked_automatically():         An automatic check was answered.
     """
 
     update_available = Signal(object, bool)
@@ -148,6 +155,7 @@ class UpdateManager(QObject):
     returnable_changed = Signal(object)
     return_found = Signal(object)
     return_not_found = Signal(str)
+    checked_automatically = Signal()
 
     def __init__(
         self,
@@ -158,17 +166,19 @@ class UpdateManager(QObject):
         public_keys: Sequence[str] = UPDATE_PUBLIC_KEYS,
         now: Callable[[], datetime] = _utc_now,
         installed_manifest: Path | None = None,
+        count: InstallationCount | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
+        self._count = count if count is not None else InstallationCount(config, self, opener=opener, now=now)
         self._opener = opener
         self._keys = tuple(decode_public_key(key) for key in public_keys)
         self._now = now
         self._task: Task | None = None
         #: Whether the check under way was asked for by the user.
         self._checking_manually = False
-        #: What the check under way sent.
-        self._sent = Check()
+        #: Whether the check under way carried the installation's number.
+        self._sent_number = False
         self._found: ReleaseManifest | None = None
         self._offer: ReleaseManifest | None = None
         self._failing_since: datetime | None = None
@@ -178,6 +188,8 @@ class UpdateManager(QObject):
         #: Whether ``find_return`` waits for the check under way.
         self._return_wanted = False
 
+        #: Whether automatic checks were on when last looked at.
+        self._automatic: bool | None = None
         self._first_check = QTimer(self)
         self._first_check.setSingleShot(True)
         self._first_check.setInterval(UPDATE_CHECK_STARTUP_DELAY_S * MS_PER_SECOND)
@@ -226,9 +238,15 @@ class UpdateManager(QObject):
     def checking(self) -> bool:
         return self._task is not None and self._task.running
 
+    @property
+    def count(self) -> InstallationCount:
+        """The number checks carry."""
+        return self._count
+
     def start(self) -> None:
         """Begin the automatic checks. Whether one is made is decided each
         time, so a change in Preferences takes effect without a restart."""
+        self._count.start()
         remove_legacy_downloads()
         self._read_installed_manifest()
         self.reconsider()
@@ -238,6 +256,7 @@ class UpdateManager(QObject):
     def stop(self) -> None:
         self._first_check.stop()
         self._next_check.stop()
+        self._count.stop()
 
     def check_now(self) -> None:
         """Check because the user asked. The answer always arrives as a signal."""
@@ -273,9 +292,42 @@ class UpdateManager(QObject):
         if self._offer is not None and self._offer.version == version:
             self._set_offer(None)
 
+    def reminder_due(self) -> bool:
+        """Whether to remind the user that automatic checks can be turned
+        on: they are off, and no reminder has been put off past now. A
+        reminder put off further than it ever is, as when the clock was
+        wrong then, is due."""
+        self._config.refresh(UPDATE_SETTINGS)
+        if self._config.check_updates_on_startup:
+            return False
+        after = self._config.update_reminder_after
+        if after is None:
+            return True
+        now = self._now()
+        return now >= after or after - now > timedelta(days=UPDATE_REMINDER_LATER_DAYS)
+
+    def turn_on_automatic_checks(self) -> None:
+        """The user turned automatic checks on from the reminder."""
+        self._config.check_updates_on_startup = True
+        self._config.save()
+        self.reconsider()
+
+    def remind_later(self, *, closed: bool = False) -> None:
+        """Put the reminder off: for longer when the user chose Remind me
+        later, for less when the reminder was only closed."""
+        days = UPDATE_REMINDER_AGAIN_DAYS if closed else UPDATE_REMINDER_LATER_DAYS
+        self._config.update_reminder_after = self._now() + timedelta(days=days)
+        self._config.save()
+
     def reconsider(self) -> None:
-        """Say again whether checks are failing, after the preferences may
-        have changed: the note is shown only while automatic checks are on."""
+        """Act again on the preferences, which may have changed: the note
+        that checks are failing is shown only while automatic checks are
+        on, and checks turned on while WireTrace is open begin as they
+        would at a start."""
+        automatic = self._may_check_automatically()
+        if automatic and self._automatic is False and self._next_check.isActive():
+            self._first_check.start()
+        self._automatic = automatic
         since = self._config.update_failing_since
         due = since is not None and self._now() - since >= timedelta(days=UPDATE_CHECKS_FAILING_DAYS)
         failing = since if due and self._may_check_automatically() else None
@@ -289,8 +341,10 @@ class UpdateManager(QObject):
         return self._config.check_updates_on_startup
 
     def _check_automatically(self) -> None:
+        self._config.refresh(UPDATE_SETTINGS)
         self.reconsider()
         if self._may_check_automatically():
+            self._first_check.stop()
             self._check(manual=False)
 
     def _check(self, *, manual: bool) -> None:
@@ -302,13 +356,26 @@ class UpdateManager(QObject):
                 self.check_failed.emit(CHECK_NO_KEYS)
             self._settle_return(found=False)
             return
-        check = self._prepare_check()
-        headers = {"User-Agent": user_agent(), **check.headers}
+        numbered = self._count.headers()
+        # A number that cannot be kept is not sent, and the check is not counted.
+        headers = {"User-Agent": user_agent(), **(numbered or _NOT_COUNTED)}
+        plain = {"User-Agent": user_agent(), **_NOT_COUNTED}
         opener, keys = self._opener, self._keys
 
         def work(_task: Task) -> tuple[ReleaseManifest, str, bytes]:
             try:
-                data, answer = fetch(UPDATE_MANIFEST_URL, headers, opener=opener)
+                if numbered:
+                    try:
+                        data, answer = fetch(UPDATE_COUNTED_CHECK_URL, headers, opener=opener)
+                    except DownloadError as exc:
+                        # The number goes only where the server answers
+                        # itself; when that cannot be reached, the manifest
+                        # is asked for without it, and the check is not counted.
+                        logger.info("The counted check could not be made (%s); asking without the number", exc)
+                        data, _ = fetch(UPDATE_MANIFEST_URL, plain, opener=opener)
+                        answer = {}
+                else:
+                    data, answer = fetch(UPDATE_MANIFEST_URL, headers, opener=opener)
             except DownloadError as exc:
                 logger.warning("The update check could not reach the server: %s", exc)
                 raise DownloadError(CHECK_UNREACHABLE) from exc
@@ -328,26 +395,9 @@ class UpdateManager(QObject):
         task = Task(work, (DownloadError, ManifestError), self)
         task.succeeded.connect(self._on_check_answered)
         task.failed.connect(self._on_check_failed)
-        self._task, self._checking_manually, self._sent = task, manual, check
+        self._task, self._checking_manually = task, manual
+        self._sent_number = bool(numbered)
         task.start()
-
-    def _prepare_check(self) -> Check:
-        """What this check sends, from the preferences as the file holds
-        them, with a change's number made and kept for every window."""
-        prepared: list[Check] = []
-
-        def change(stored: dict[str, str]) -> dict[str, str]:
-            check, updates = prepare(stored, APP_VERSION)
-            prepared.append(check)
-            return updates
-
-        if self._config.change_shared("Updates", change):
-            return prepared[-1]
-        # The preferences cannot be written now: the change is not stated,
-        # since a number that is not kept could not be sent again.
-        logger.warning("The update check states no version change: the preferences cannot be written")
-        check, _ = prepare(self._config.updates_section(), APP_VERSION)
-        return unstated(check)
 
     def _on_check_answered(self, result: tuple[ReleaseManifest, str, bytes]) -> None:
         manifest, day, data = result
@@ -359,12 +409,13 @@ class UpdateManager(QObject):
         self._settle_return(found=False, failed=True)
 
     def _on_checked(self, manifest: ReleaseManifest, day: str, data: bytes, *, manual: bool) -> None:
+        if not manual:
+            self.checked_automatically.emit()
         # The server names its day only when it counted the check.
         if self._is_plausible_day(day):
-            check = self._sent
-            self._config.change_shared(
-                "Updates", lambda stored: counted(stored, check, day, APP_VERSION),
-            )
+            self._config.change_shared("Updates", lambda stored: counted(stored, day, APP_VERSION))
+            if self._sent_number:
+                self._count.counted()
 
         if not self._is_fresh(manifest):
             self._found = None

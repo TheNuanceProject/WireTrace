@@ -428,15 +428,18 @@ class TestReconnect:
 
     @staticmethod
     def _unplug(qapp, tab, port) -> None:
-        port.present = []
-        port.transport.drop()
-        wait_until(qapp, lambda: tab.is_waiting)
+        TestReconnect._unplug_leaving(qapp, tab, port, [])
 
     @staticmethod
     def _unplug_leaving(qapp, tab, port, left: list[PortIdentity]) -> None:
+        """Lose the board with ``left`` present, and wait until the tab has
+        looked at the ports once since: what it saw then is what was present
+        at the loss, however slowly its thread runs, so a board a test plugs
+        in afterwards always arrives after the loss."""
         port.present = list(left)
+        looked = port.reads
         port.transport.drop()
-        wait_until(qapp, lambda: tab.is_waiting)
+        wait_until(qapp, lambda: tab.is_waiting and port.reads > looked)
 
     def test_a_lost_board_is_waited_for(self, qapp, tab, port):
         states: list[LinkState] = []

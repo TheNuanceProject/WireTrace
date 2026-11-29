@@ -504,17 +504,18 @@ class PlotFeature(TabModule):
         """Push a PlotConfig down to the engine; an invalid pattern falls back to auto."""
         try:
             if config.mode == "auto":
-                self._engine.set_auto_config()
+                self._engine.set_auto_config(config.decimal_comma)
             else:
-                self._engine.set_manual_config(config.pattern)
+                self._engine.set_manual_config(config.pattern, config.decimal_comma)
                 if self._visible:
                     self.context.note_usage(Feature.PLOT_PATTERN)
         except RegexParserError as exc:
             logger.warning("Plot config rejected by engine: %s", described(exc))
             if emit_toast:
                 Toast.error(self.context.widget, f"Plot pattern rejected: {exc}")
-            self._engine.set_auto_config()
-            self._active_config = PlotConfig.auto()
+            # How the board writes numbers has not changed.
+            self._engine.set_auto_config(config.decimal_comma)
+            self._active_config = PlotConfig.auto(decimal_comma=config.decimal_comma)
             return
 
         self._active_config = config

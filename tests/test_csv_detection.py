@@ -86,6 +86,17 @@ class TestDetection:
         assert engine.detect_mode(lines) == CSVMode.AUTO
         assert engine.columns == ["temp", "rpm"]
 
+    def test_log_lines_whose_keys_never_come_again_are_raw(self):
+        engine = CSVEngine()
+        lines = [f"step{i} done in: {i} ms" for i in range(50)]
+        assert engine.detect_mode(lines) == CSVMode.RAW
+        assert engine.columns == []
+
+    def test_a_key_that_comes_again_once_among_log_lines_is_no_column(self):
+        engine = CSVEngine()
+        lines = [f"step{i} done in: {i} ms" for i in range(49)] + ["step0 done in: 7 ms"]
+        assert engine.detect_mode(lines) == CSVMode.RAW
+
     def test_occasional_odd_line_does_not_collapse_columns(self):
         lines = [f"Temp: {i}, Hum: {i}" for i in range(45)]
         lines[10] = "Temp: 5"
@@ -112,6 +123,14 @@ class TestVeryLongLines:
         # Unbounded, each such line takes about 0.1 s; bounded, under 0.01 s.
         for _ in range(50):
             engine.feed(_TS, line)
+        assert time.perf_counter() - started < _PROMPT_SECONDS
+
+
+    def test_a_sample_of_long_lines_of_keys_that_never_repeat_is_read_promptly(self):
+        engine = CSVEngine()
+        lines = [" ".join(f"k{line}_{n}: {n}" for n in range(590)) for line in range(50)]
+        started = time.perf_counter()
+        assert engine.detect_mode(lines) == CSVMode.RAW
         assert time.perf_counter() - started < _PROMPT_SECONDS
 
 

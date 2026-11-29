@@ -324,9 +324,10 @@ def describe_machine(name: str) -> dict[str, object]:
         "container_processor_limit": container_processor_limit(_read("/sys/fs/cgroup/cpu.max")),
         "memory_bytes": psutil.virtual_memory().total,
         "container_memory_limit": container_memory_limit(_read("/sys/fs/cgroup/memory.max")),
-        # GitHub's names for the image of its machines.
-        "runner_image": os.environ.get("ImageOS"),  # noqa: SIM112
-        "runner_image_version": os.environ.get("ImageVersion"),  # noqa: SIM112
+        # GitHub's names for the image of its machines; null where a
+        # machine gives none, some giving empty text.
+        "runner_image": os.environ.get("ImageOS") or None,  # noqa: SIM112
+        "runner_image_version": os.environ.get("ImageVersion") or None,  # noqa: SIM112
         "python": platform.python_version(),
         "pyside6": PySide6.__version__,
         "qt": qVersion(),
@@ -991,6 +992,9 @@ def _pseudo_terminal(step: Path, results: Results) -> None:
     results.add("pty_bytes", "Through a pseudo-terminal: bytes a second", "bytes/s", per_byte)
 
 
+PAIR_KEYS = ("pair_lines", "pair_bytes")
+
+
 def _port_pair(step: Path, results: Results, pair: tuple[str, str]) -> None:
     sending, reading = pair
     try:
@@ -1012,6 +1016,8 @@ def _one_run(
     ]
     if pair is not None:
         measurements.append(("port pair", lambda: _port_pair(step, results, pair)))
+    else:
+        results.cannot_measure("port_pair", "no pair of joined serial ports was given", PAIR_KEYS)
     for index, rate in enumerate(LOAD_RATES):
         measurements.append((
             f"load, {rate:,} lines a second",

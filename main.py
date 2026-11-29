@@ -118,6 +118,12 @@ def _verify_a_signature() -> str:
     return f"{check_signature_verification()} trusted key(s)"
 
 
+def _read_the_message_keys() -> str:
+    from updater.selfcheck import check_message_keys
+
+    return f"{check_message_keys()} trusted key(s)"
+
+
 def _read_the_licence_texts() -> str:
     from app.licenses import load_third_party_licenses
 
@@ -157,6 +163,7 @@ def run_smoke_test() -> int:
         ("Plot", _draw_a_plot),
         ("User guide", _fill_the_user_guide),
         ("Update signatures", _verify_a_signature),
+        ("Message keys", _read_the_message_keys),
         ("Licence texts", _read_the_licence_texts),
         ("Installed as", _name_the_installation),
     ]

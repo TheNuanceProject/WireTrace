@@ -38,7 +38,7 @@ from ui.widgets.command_bar import CommandBar
 from ui.widgets.connect_page import ConnectPage
 from ui.widgets.styling import plain_tooltip
 from ui.widgets.toast import Toast
-from version import APP_ISSUES_URL, WINDOW_TITLE
+from version import APP_FEEDBACK_URL, WINDOW_TITLE
 
 _PORT = "PORT0"
 _BAUD = 115200
@@ -879,17 +879,17 @@ class TestHelp:
         )
         return urls
 
-    def test_report_a_problem_opens_the_issue_page(self, window, opened_urls):
-        _actions(window)["Help/Report a problem"].trigger()
+    def test_send_feedback_opens_the_feedback_page(self, window, opened_urls):
+        _actions(window)["Help/Send feedback..."].trigger()
 
-        assert [url.toString() for url in opened_urls] == [APP_ISSUES_URL]
+        assert [url.toString().split("?")[0] for url in opened_urls] == [APP_FEEDBACK_URL]
 
     def test_page_that_cannot_be_opened_is_named_so_it_can_be_typed(self, window, monkeypatch):
         monkeypatch.setattr(main_window_module.QDesktopServices, "openUrl", lambda url: False)
 
-        _actions(window)["Help/Report a problem"].trigger()
+        _actions(window)["Help/Send feedback..."].trigger()
 
-        assert APP_ISSUES_URL in Toast.of(window.current_tab()).message
+        assert APP_FEEDBACK_URL in Toast.of(window.current_tab()).message
 
     def test_user_guide_opens_in_the_browser(self, window, opened_urls, tmp_path, monkeypatch):
         import app.help_loader as help_loader

@@ -125,6 +125,9 @@ class PlotEngine(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._mode: PlotMode = PlotMode.AUTO
+        # Whether numbers are written with a decimal comma (the plot
+        # profile's choice), for detection and for a pattern alike.
+        self._decimal_comma = False
         self._pipeline = ParserPipeline()
         self._regex_parser: RegexParser | None = None
         # Sample buffer holds (line, timestamp) pairs so replayed
@@ -236,7 +239,10 @@ class PlotEngine(QObject):
         if not self._detection_complete:
             return None
         if self._mode is PlotMode.MANUAL:
-            return RegexParser(self._regex_parser.pattern) if self._regex_parser else None
+            return (
+                RegexParser(self._regex_parser.pattern, self._regex_parser.decimal_comma)
+                if self._regex_parser else None
+            )
         return copy.deepcopy(self._pipeline)
 
     def oldest_held(self, col: str) -> tuple[float, int] | None:
@@ -274,8 +280,9 @@ class PlotEngine(QObject):
         """
         return [line for line, _ in self._recent]
 
-    def set_auto_config(self) -> None:
-        """Switch to AUTO mode and look for values again.
+    def set_auto_config(self, decimal_comma: bool = False) -> None:
+        """Switch to AUTO mode and look for values again, with numbers
+        written with a decimal comma when ``decimal_comma``.
 
         The pipeline is recreated so any previously-selected parser
         state (delimiter, column names) is discarded, and the recent
@@ -283,12 +290,14 @@ class PlotEngine(QObject):
         from scratch. The session's start stays where it is.
         """
         self._mode = PlotMode.AUTO
+        self._decimal_comma = decimal_comma
         self._regex_parser = None
         self._recent.clear()
         self._reset_runtime_state()
 
-    def set_manual_config(self, pattern: str) -> None:
-        """Switch to MANUAL mode with the given regex pattern.
+    def set_manual_config(self, pattern: str, decimal_comma: bool = False) -> None:
+        """Switch to MANUAL mode with the given regex pattern, its numbers
+        written with a decimal comma when ``decimal_comma``.
 
         Columns become the pattern's named groups, in declaration
         order. Detection state goes to "complete" immediately and
@@ -299,9 +308,10 @@ class PlotEngine(QObject):
                 or contains no named groups.
         """
         # Construct first: raises before any state mutation if invalid.
-        parser = RegexParser(pattern)
+        parser = RegexParser(pattern, decimal_comma)
 
         self._mode = PlotMode.MANUAL
+        self._decimal_comma = decimal_comma
         self._regex_parser = parser
         # Old data is from a different schema; the recent lines stay,
         # because they are what the pattern is tested against.
@@ -326,7 +336,7 @@ class PlotEngine(QObject):
 
     def _reset_runtime_state(self) -> None:
         """Discard detection and buffers; keep mode, pattern, and recent lines."""
-        self._pipeline = ParserPipeline()
+        self._pipeline = ParserPipeline(self._decimal_comma)
         self._sample_buffer.clear()
         self._lines_seen = 0
         self._detection_complete = False

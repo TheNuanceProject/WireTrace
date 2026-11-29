@@ -1201,6 +1201,11 @@ class PlotView(QWidget):
         self._fit_pending = False
         self._show_note()
 
+    def show_close_button(self, shown: bool) -> None:
+        """Show the plot's own close button, or hide it where the window
+        around the plot has one of its own."""
+        self._close_btn.setVisible(shown)
+
     def shutdown(self) -> None:
         """Stop for good. Called once, when the tab closes.
 

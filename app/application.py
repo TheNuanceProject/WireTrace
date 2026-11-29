@@ -160,23 +160,25 @@ class WireTraceApp:
         self._take_over_installer_choice()
         self._main_window.updates.start()
         self._main_window.usage.start()
-        # The question about usage statistics waits until the tour has
-        # been offered, so the two are never shown at once.
-        self._main_window.offer_tour(then=self._main_window.ask_about_usage_statistics)
+        # The questions wait until the tour has been offered, so they are
+        # never shown with it.
+        self._main_window.offer_tour(then=self._main_window.ask_first_questions)
 
     def _take_over_installer_choice(self) -> None:
         """Apply, once, what was chosen in the Windows installer about
-        update checks. After that the setting in Preferences is the only
-        one that counts.
+        automatic update checks. After that the setting in Preferences is
+        the only one that counts.
 
-        Only a user who has no preferences yet takes the choice over.
-        Someone updating from an earlier version keeps the setting they
-        already have, whatever the installer's box showed.
+        With no choice made there, they stay off and the reminder asks at
+        once. Left off in the installer, the reminder waits as it does
+        once closed.
         """
-        if self._config.installer_choice_read:
+        config = self._config
+        if config.installer_choice_read:
             return
         choice = installer_update_choice()
-        if choice is not None and self._config.first_run:
-            self._config.check_updates_on_startup = choice
-        self._config.installer_choice_read = True
-        self._config.save()
+        config.check_updates_on_startup = choice is True
+        config.installer_choice_read = True
+        config.save()
+        if choice is False:
+            self._main_window.updates.remind_later(closed=True)

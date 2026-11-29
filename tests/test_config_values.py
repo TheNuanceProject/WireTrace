@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from app import config as config_module
@@ -366,3 +368,39 @@ class TestFirstRun:
         _write_file(tmp_path, _V1_FILE)
 
         assert ConfigManager().first_run is False
+
+
+class TestTheUpdateReminder:
+    def test_is_not_put_off_at_first(self, cfg):
+        assert cfg.update_reminder_after is None
+
+    def test_keeps_the_moment_it_is_put_off_to(self, cfg):
+        moment = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
+        cfg.update_reminder_after = moment
+        assert _reloaded(cfg).update_reminder_after == moment
+
+    @pytest.mark.parametrize("stored", ["soon", "2026-12-02T09:30:00", "2026-13-01T00:00:00+00:00"])
+    def test_a_moment_it_cannot_read_puts_nothing_off(self, cfg, stored):
+        cfg.set("Updates", "reminder_after", stored)
+        assert cfg.update_reminder_after is None
+
+    def test_is_kept_when_the_defaults_are_restored(self, cfg):
+        moment = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
+        cfg.update_reminder_after = moment
+        cfg.reset_to_defaults()
+        assert cfg.update_reminder_after == moment
+
+
+class TestTheInstallersChoiceRead:
+    def test_a_file_of_an_earlier_version_has_it_still_to_read(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config_module, "get_config_dir", lambda: str(tmp_path))
+        _write_file(tmp_path, (
+            "[General]\nsettings_version = 3\ncheck_updates_on_startup = true\n"
+            "[Updates]\ninstaller_choice_read = true\n"
+        ))
+        assert not ConfigManager().installer_choice_read
+
+    def test_once_read_it_stays_read_through_restore_defaults(self, cfg):
+        cfg.installer_choice_read = True
+        cfg.reset_to_defaults()
+        assert _reloaded(cfg).installer_choice_read

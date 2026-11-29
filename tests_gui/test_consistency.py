@@ -35,13 +35,17 @@ from ui.alert_notifier import WINDOWS_ALERT_SOUND_NAME
 from ui.themes import tokens
 from ui.themes.theme_manager import font_sizes, font_weights
 from ui.widgets.styling import COMPACT
-from version import APP_NAME
+from version import APP_AUTHOR, APP_NAME
 
 _HEADINGS = ("sectionTitle", "pageTitle", "displayTitle")
 
 #: Words that keep their capital inside a sentence: the application, the
 #: feature the menus call Find, and the name of the Windows sound alerts play.
 _PROPER = frozenset({APP_NAME, "Find", WINDOWS_ALERT_SOUND_NAME})
+
+#: Names of more than one word that keep their capitals: the studio that
+#: makes the application.
+_PROPER_NAMES = (APP_AUTHOR,)
 
 _ELLIPSIS_CHARACTER = chr(0x2026)
 
@@ -163,6 +167,9 @@ def _labels(screen: QWidget) -> list[tuple[str, str]]:
 
 def _capitals_inside(text: str) -> list[str]:
     """Words after the first that are capitalised without being a name."""
+    for name in _PROPER_NAMES:
+        # Read as one word that is a name, where it stands.
+        text = text.replace(name, APP_NAME)
     words = re.findall(r"[A-Za-z][A-Za-z0-9+-]*", text)
     return [
         word for word in words[1:]

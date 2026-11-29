@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import ConfigManager
+from app.config import UPDATE_SETTINGS, ConfigManager
 from app.constants import (
     ALERT_PAUSE_SECONDS_MAX,
     ALERT_PAUSE_SECONDS_MIN,
@@ -52,7 +52,6 @@ from app.constants import (
     RECONNECT_LIMIT_MINUTES_MAX,
     TIMESTAMP_MODE_NAMES,
     TIMESTAMP_MODE_WORDS,
-    UPDATE_CHECK_INTERVAL_HOURS,
     ExportFormat,
     timestamp_mode_of,
 )
@@ -88,8 +87,13 @@ from ui.widgets.least_size import keep_least_size
 from ui.widgets.styling import set_primary
 from ui.widgets.toast import Toast
 from ui.widgets.vertical_scroll import VerticalScrollArea
-from updater.install import UPDATE_CHECK_OPTION
-from version import APP_NAME, APP_PRIVACY_URL
+from version import (
+    APP_AUTHOR,
+    APP_NAME,
+    APP_PRIVACY_URL,
+    UPDATE_CHECK_EXPLANATION,
+    UPDATE_CHECK_OPTION,
+)
 
 
 class PreferencesDialog(DotGridDialog):
@@ -498,11 +502,18 @@ class PreferencesDialog(DotGridDialog):
         self._check_updates = QCheckBox(UPDATE_CHECK_OPTION)
         self._add_row(
             page, "Updates",
-            f"Looks up whether a newer version exists: when {APP_NAME} starts, and every "
-            f"{UPDATE_CHECK_INTERVAL_HOURS} hours while it stays open. You decide whether "
-            "to install.",
-            self._check_updates,
+            f"{UPDATE_CHECK_EXPLANATION} You decide whether to install.",
+            self._check_updates, Target.UPDATE_SETTINGS,
         )
+
+        self._show_messages = QCheckBox(f"Show messages from {APP_AUTHOR}")
+        self._add_row(
+            page, "Messages",
+            f"Short notes about {APP_NAME}, such as an important fix. Each is shown once above "
+            "the tabs and kept in Help > Messages.",
+            self._show_messages, Target.UPDATE_SETTINGS,
+        )
+        self._check_updates.toggled.connect(self._show_messages.setEnabled)
 
         self._usage_statistics = QCheckBox("Share usage statistics")
         what_is_sent = action_button("What is sent")
@@ -516,8 +527,8 @@ class PreferencesDialog(DotGridDialog):
         self._add_row(
             page, "Usage statistics",
             "Off unless you switch it on. At most once a day: which features were used "
-            "and whether anything went wrong, with no identifier and nothing your "
-            "devices send.",
+            "and whether anything went wrong, under a random identifier, never anything "
+            "your devices send.",
             usage,
         )
 
@@ -579,6 +590,7 @@ class PreferencesDialog(DotGridDialog):
 
     def _load_values(self) -> None:
         config = self._config
+        config.refresh(UPDATE_SETTINGS)
         self._select(self._theme, normalise_preference(config.theme))
 
         # A font that is saved but not installed is still shown, so that
@@ -623,6 +635,8 @@ class PreferencesDialog(DotGridDialog):
         self._highlights.set_rules(HighlightStore(config).rules())
         self._load_plot_profiles()
         self._check_updates.setChecked(config.check_updates_on_startup)
+        self._show_messages.setChecked(config.show_messages)
+        self._show_messages.setEnabled(config.check_updates_on_startup)
         self._usage_statistics.setChecked(config.usage_statistics)
 
         self._console_lines.setValue(config.max_console_lines)
@@ -679,6 +693,7 @@ class PreferencesDialog(DotGridDialog):
         if self._plot_profile.currentData():
             self._plot_store.set_default(self._plot_profile.currentData())
         config.check_updates_on_startup = self._check_updates.isChecked()
+        config.show_messages = self._show_messages.isChecked()
         config.usage_statistics = self._usage_statistics.isChecked()
 
         config.max_console_lines = self._console_lines.value()
@@ -703,8 +718,8 @@ class PreferencesDialog(DotGridDialog):
             self, "Restore defaults", "Return every setting to its default?",
             detail=(
                 "This happens at once and cannot be undone. Plot profiles, highlight "
-                "rules, saved commands, what each port was last used with and the "
-                "update check setting are kept."
+                "rules, saved commands, what each port was last used with, and your "
+                "choices about update checks and usage statistics are kept."
             ),
             proceed="Restore defaults",
         ):

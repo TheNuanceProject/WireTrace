@@ -159,8 +159,12 @@ CSV_DETECTION_GIVE_UP_LINES = 200
 # Share of sample lines that must match a format for it to be considered.
 STRUCTURE_MIN_MATCHING_FRACTION = 0.5
 
-# Share of matching lines a key must appear in to become a column.
+# Share of readings a key must appear in to become a column.
 STRUCTURE_KEY_FREQUENCY_THRESHOLD = 0.7
+
+# Fewest readings a sample must hold for its keys to be counted: a key is
+# a column only once a reading comes again.
+STRUCTURE_MIN_READINGS = 2
 
 # Longest key recognised in a ``key: value`` pair. The limit bounds the
 # work done per line; real field names are far shorter.
@@ -172,7 +176,8 @@ STRUCTURE_KEY_MAX_LENGTH = 64
 # log and the console.
 STRUCTURE_MAX_LINE_CHARACTERS = 4096
 
-# Share of the detected columns a line must supply to count as a CSV row.
+# Share of the columns a reading line usually carries (``core.structure.
+# columns_per_line``) that a line must supply to count as a CSV row.
 CSV_ROW_MIN_COLUMN_FRACTION = 0.5
 
 # Per-line time budget for a user-supplied plot regex (manual mode).
@@ -746,6 +751,14 @@ UPDATE_CHECK_INTERVAL_HOURS = 12
 # "Remind later" keeps an update from being announced for this long.
 UPDATE_SNOOZE_HOURS = 24
 
+# While automatic update checks are off, a reminder that they can be
+# turned on is shown: again after this many days once it was put off with
+# Remind me later, after fewer once it was closed or the checks were
+# turned off. An open window looks whether it is due once an hour.
+UPDATE_REMINDER_LATER_DAYS = 14
+UPDATE_REMINDER_AGAIN_DAYS = 3
+UPDATE_REMINDER_LOOK_HOURS = 1
+
 # Once automatic update checks have failed for this many days, with none
 # answered in between, the status bar says since when updates have not
 # been checked.
@@ -769,24 +782,23 @@ UPDATE_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 # are removed once they are older than this.
 UPDATE_STALE_DOWNLOAD_DAYS = 7
 
-# The header with which a check names the day of the previous check, the
-# word it sends when there was none, and the header in which the server
-# names its own current day. See updater/update_manager.py.
-UPDATE_LAST_CHECK_HEADER = "X-WireTrace-Last-Check"
-UPDATE_FIRST_CHECK_VALUE = "new"
+# The header in which the server names its own current day, when it
+# counted the check. See updater/update_manager.py.
 UPDATE_SERVER_DAY_HEADER = "X-WireTrace-Day"
 
-# The headers of a version change: a check made by a version other than
-# the one that made the previous counted check names that version, a
-# one-time number for this change alone, and, when there was one, the
-# last day of a check whose version was not kept. See
-# updater/version_change.py.
-UPDATE_LAST_VERSION_HEADER = "X-WireTrace-Last-Version"
-UPDATE_CHANGE_HEADER = "X-WireTrace-Change"
-UPDATE_UNKNOWN_UNTIL_HEADER = "X-WireTrace-Unknown-Until"
-# The size of a change's one-time number, in bytes of the system's secure
-# generator (sent as twice as many hex digits).
-UPDATE_CHANGE_TOKEN_BYTES = 16
+# The headers of a check: the installation's number, and, once it has
+# been counted, under this number or an earlier one, that it was. See
+# updater/installation_count.py.
+UPDATE_INSTALLATION_HEADER = "X-WireTrace-Installation"
+UPDATE_COUNTED_BEFORE_HEADER = "X-WireTrace-Counted-Before"
+UPDATE_COUNTED_BEFORE_VALUE = "1"
+
+# The header of a check that is not to be counted: one made when the
+# number cannot be kept, and one that asks again without the number when
+# the check that carries it could not be made. It sends neither of the
+# headers above.
+UPDATE_NOT_COUNTED_HEADER = "X-WireTrace-Not-Counted"
+UPDATE_NOT_COUNTED_VALUE = "1"
 
 # The server names its own day as a count of days. One that differs from
 # this computer's count by more than this is not stored, so that the
@@ -868,6 +880,72 @@ DIAGNOSTIC_LOG_STOP_SECONDS = 5.0
 # errors, the diagnostic summary shows.
 DIAGNOSTIC_SUMMARY_EVENTS = 20
 
+# ── Messages ─────────────────────────────────────────────────────────────
+# Fetched with the automatic update checks. See updater/messages.py.
+
+# The file beside the preferences that holds the messages meant for this
+# installation, the ones already read, and the sequence of the last feed
+# accepted.
+MESSAGES_FILENAME = "messages.json"
+
+# A feed larger than this, or holding more messages, is refused.
+MESSAGES_FEED_MAX_BYTES = 64 * 1024
+MESSAGES_MAX = 20
+
+# What a message may hold. They must match TITLE_MAX_LENGTH and the others
+# in wiretrace-updates/src/messages.ts.
+MESSAGE_TITLE_MAX_LENGTH = 80
+MESSAGE_DETAIL_MAX_LENGTH = 200
+MESSAGE_LINK_LABEL_MAX_LENGTH = 24
+MESSAGE_LINK_MAX_LENGTH = 300
+
+# ── Posting to the server ────────────────────────────────────────────────
+# Usage reports and deletion requests. See updater/posting.py.
+
+# How long a post may wait for the server, and the most of its answer
+# that is read.
+POST_TIMEOUT_S = 15
+POST_ANSWER_MAX_BYTES = 4 * 1024
+
+# Deletion requests kept from before are first delivered this long after
+# the window appears.
+DELETION_START_DELAY_S = 30
+
+# A deletion request that could not be delivered is tried again this
+# often while WireTrace is open, and at every start, until it is.
+DELETION_RETRY_S = 3600
+
+# A deletion request is delivered twice: once at once, and again at least
+# this long after it was first delivered. A report or a check already on
+# its way, in this window or another, may reach the server after the
+# first request; the second deletes it. It is far longer than such a
+# request can take.
+DELETION_CONFIRM_AFTER_S = 600
+
+# When WireTrace closes with a deletion request never delivered, it is
+# sent then, and the window waits at most this long for it after it has
+# gone from the screen. One not delivered by then is sent at the next start.
+DELETION_CLOSE_WAIT_S = 5
+
+# ── Counting installations ───────────────────────────────────────────────
+# Every update check carries the number. See updater/installation_count.py.
+
+# The file beside the preferences that holds the number this
+# installation's checks carry, the day it was made, whether this
+# installation has been counted, and the deletion requests not yet
+# delivered.
+COUNT_FILENAME = "installation.json"
+
+# The number is renewed once it is this many months old.
+COUNT_NUMBER_MONTHS = 13
+
+# What the server does with a count record, as the privacy statement
+# states it. They must match RECORD_IDLE_MONTHS, RECORD_MAX_MONTHS and
+# ACTIVE_DAYS_KEPT_MONTHS in wiretrace-updates/src/installations.ts.
+COUNT_RECORD_IDLE_MONTHS = 13
+COUNT_RECORD_MAX_MONTHS = 25
+COUNT_DAYS_KEPT_MONTHS = 25
+
 # ── Usage statistics ─────────────────────────────────────────────────────
 # Off unless the user switches them on. See updater/usage.py.
 
@@ -892,17 +970,6 @@ USAGE_DAY_CHANGE_DELAY_S = 300
 USAGE_SEND_SPACING_MIN_S = 60
 USAGE_SEND_SPACING_MAX_S = 300
 
-# A deletion request that could not be delivered is tried again this
-# often while WireTrace is open, and at every start, until it is.
-USAGE_DELETION_RETRY_S = 3600
-
-# A deletion request is delivered twice: once when statistics are
-# switched off, and again at least this long after it was first
-# delivered. A report already on its way when they were switched off, in
-# this window or another, may reach the server after the first request;
-# the second deletes it. It is far longer than such a report can take.
-USAGE_DELETION_CONFIRM_AFTER_S = 600
-
 # What the server does with reports, as the privacy statement states it.
 # They must match REPORTS_KEPT_MONTHS in wiretrace-updates/src/fold.ts and
 # the database's point-in-time history, which Cloudflare keeps for at
@@ -913,17 +980,14 @@ USAGE_DELETION_COMPLETE_DAYS = 30
 # A report that could not be sent within this many days is dropped.
 USAGE_REPORT_MAX_AGE_DAYS = 7
 
-# How long sending a report may wait for the server, and the most of its
-# answer that is read.
-USAGE_SEND_TIMEOUT_S = 15
-USAGE_ANSWER_MAX_BYTES = 4 * 1024
-
 # The question about usage statistics is shown on at most this many
 # starts. Answering it, or closing it, ends it at once.
 USAGE_QUESTION_MAX_SHOWINGS = 2
 
-# Where the Windows installer records what was chosen about update
-# checks: a file beside the executable, read once on first start.
+# Where the Windows installer records what was chosen about automatic
+# update checks: a file beside the executable, read once at the first
+# start. The key earlier versions wrote is removed by the installer.
 INSTALLER_CHOICES_FILE = "install.ini"
 INSTALLER_CHOICES_SECTION = "Updates"
-INSTALLER_UPDATE_CHECK_KEY = "check"
+INSTALLER_UPDATE_CHECK_KEY = "check_automatically"
+INSTALLER_RETIRED_UPDATE_CHECK_KEY = "check"

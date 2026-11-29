@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -160,16 +161,27 @@ class LoopbackPort:
     """Hands a ``LoopbackTransport`` to a pipeline and keeps hold of it.
 
     ``present`` stands for the system's list of ports, as the tab reads
-    it to find a lost board again.
+    it to find a lost board again. ``reads`` counts the times it was read,
+    each counted once its copy of ``present`` is taken.
     """
 
     def __init__(self) -> None:
         self.transport: LoopbackTransport | None = None
         self.refuse_with = ""
         self.present: list[PortIdentity] = []
+        self._reads = 0
+        self._reads_lock = threading.Lock()
+
+    @property
+    def reads(self) -> int:
+        with self._reads_lock:
+            return self._reads
 
     def identities(self) -> list[PortIdentity]:
-        return list(self.present)
+        present = list(self.present)
+        with self._reads_lock:
+            self._reads += 1
+        return present
 
     def factory(
         self,

@@ -40,7 +40,7 @@ from app.constants import (
     LineEnding,
     ThemeID,
 )
-from app.plot_config import PlotConfig, PlotProfileStore
+from app.plot_config import AUTO_PROFILE_NAME, PlotConfig, PlotProfileStore
 from core.highlight_rules import HighlightRule, HighlightStore
 from core.serial_settings import (
     FlowControl,
@@ -65,6 +65,7 @@ from ui.splash_screen import SplashScreen
 from ui.themes import tokens
 from ui.themes.theme_manager import ThemeManager
 from ui.widgets.highlight_editor import HighlightEditor
+from updater.installation_count import InstallationCount
 from updater.update_dialog import UpdateDialog
 from updater.update_manager import UpdateManager
 from version import (
@@ -75,6 +76,8 @@ from version import (
     APP_NAME,
     APP_VERSION,
     APP_WEBSITE,
+    UPDATE_CHECK_EXPLANATION,
+    UPDATE_CHECK_OPTION,
 )
 
 _SAMPLE_PORT = "PORT0"
@@ -524,7 +527,7 @@ class TestPreferences:
             "Where it opens", "Default profile", "Profiles",
             "Error lines", "Connection lost", "Quiet board", "Sound", "Desktop notification",
             "Time between alerts",
-            "Updates", "Usage statistics",
+            "Updates", "Messages", "Usage statistics",
             "Console line limit", "Screen refresh", "Write to disk every",
             "Lines that may wait for a slow disk",
         ]
@@ -801,6 +804,34 @@ class TestPreferences:
         assert dialog._line_ending.value is LineEnding.LF
         assert "Motor" in PlotProfileStore(config).names()
 
+    def test_turning_automatic_checks_off_and_on_keeps_the_number(self, qapp, config, light):
+        config.check_updates_on_startup = True
+        config.save()
+        count = InstallationCount(config)
+        number = count.headers()["X-WireTrace-Installation"]
+        dialog = PreferencesDialog(config, light)
+        assert dialog._check_updates.isChecked()
+
+        dialog._check_updates.setChecked(False)
+        _button(dialog, "Save").click()
+        assert ConfigManager().check_updates_on_startup is False
+        assert count.headers()["X-WireTrace-Installation"] == number
+        assert count.pending_deletions() == []
+
+        reopened = PreferencesDialog(config, light)
+        reopened._check_updates.setChecked(True)
+        _button(reopened, "Save").click()
+        assert ConfigManager().check_updates_on_startup is True
+
+    def test_the_updates_row_words_the_option_as_the_installer_does(self, qapp, config, light):
+        dialog = PreferencesDialog(config, light)
+
+        assert dialog._check_updates.text() == UPDATE_CHECK_OPTION
+        assert any(
+            label.text() == f"{UPDATE_CHECK_EXPLANATION} You decide whether to install."
+            for label in dialog.findChildren(QLabel)
+        )
+
     def test_configure_plot_is_offered_only_when_it_can_be_opened(self, qapp, config, light):
         without = PreferencesDialog(config, light)
         assert not _button(without, "Configure plot...").isEnabled()
@@ -816,3 +847,41 @@ class TestPreferences:
 
         assert opened == [True]
         assert with_it._plot_profile.findData("Added") >= 0
+
+
+class TestConfigurePlotDecimalComma:
+    def _dialog(self, config: ConfigManager, current: PlotConfig) -> PlotConfigDialog:
+        return PlotConfigDialog(
+            store=PlotProfileStore(config), recent_lines_provider=lambda: ["temp: 3,5"], current_config=current,
+        )
+
+    def test_a_profile_shows_its_decimal_comma(self, qapp, config, light):
+        PlotProfileStore(config).upsert(PlotConfig.auto("Lab", decimal_comma=True))
+        dialog = self._dialog(config, PlotConfig.auto("Lab", decimal_comma=True))
+        assert dialog._decimal_comma_cb.isChecked()
+        dialog._profile_combo.setCurrentIndex(dialog._profile_combo.findText(AUTO_PROFILE_NAME))
+        assert not dialog._decimal_comma_cb.isChecked()
+        dialog.close()
+
+    def test_apply_carries_the_decimal_comma_in_either_mode(self, qapp, config, light):
+        applied: list[PlotConfig] = []
+        dialog = self._dialog(config, PlotConfig.auto())
+        dialog.configChanged.connect(applied.append)
+        dialog._decimal_comma_cb.setChecked(True)
+        dialog._on_apply()
+        assert applied[-1].mode == "auto" and applied[-1].decimal_comma
+
+        dialog = self._dialog(config, PlotConfig.auto())
+        dialog.configChanged.connect(applied.append)
+        dialog._mode_manual_rb.setChecked(True)
+        dialog._pattern_edit.setPlainText(r"temp: (?P<temp>[\d,]+)")
+        dialog._decimal_comma_cb.setChecked(True)
+        dialog._on_apply()
+        assert applied[-1].mode == "manual" and applied[-1].decimal_comma
+
+    def test_without_it_apply_gives_the_built_in_profile(self, qapp, config, light):
+        applied: list[PlotConfig] = []
+        dialog = self._dialog(config, PlotConfig.auto())
+        dialog.configChanged.connect(applied.append)
+        dialog._on_apply()
+        assert applied == [PlotConfig.auto()]

@@ -28,7 +28,7 @@
   <li>Text is read as UTF-8. A byte that is not valid UTF-8 is shown and logged as <code>\xNN</code>, so its value is kept.</li>
   <li>Tab is kept. Other control characters are shown and logged as escapes: a bell (byte 07) appears as <code>\x07</code>.</li>
   <li>ANSI escape codes (colours, cursor moves) are removed from what is shown, logged and exported. Their colours can be shown in the console: switch on <strong>ANSI colours</strong> on the Features page of Preferences. A line made only of escape codes, such as a clear-screen, is dropped.</li>
-  <li>A line longer than {{count:SERIAL_MAX_LINE_BYTES}} bytes is cut into pieces of that length, with one exception in this version: see <a href="#known-issues">Known issues</a>.</li>
+  <li>A line longer than {{count:SERIAL_MAX_LINE_BYTES}} bytes is cut into pieces of that length.</li>
 </ul>
 <p>Everything below reads a line after these steps, so a coloured ESP-IDF line is read like a plain one.</p>
 
@@ -90,24 +90,30 @@
 <p class="result">Plotted: temp, hum</p>
 <pre data-check="plot" data-expect="temp, hum">temp=22.4 hum=55</pre>
 <p class="result">Plotted: temp, hum</p>
-<p>A name is letters, digits, underscores and spaces, up to {{count:STRUCTURE_KEY_MAX_LENGTH}} characters, followed by <code>:</code> or <code>=</code>. The value is a number. Text right after the number is ignored, so <code data-check="values" data-expect="temp = 22.4">temp: 22.4C</code> gives temp = 22.4. Anything else on the line is ignored.</p>
+<p>A name starts with a letter, in any script, or an underscore, and goes on with letters, digits, underscores and spaces, up to {{count:STRUCTURE_KEY_MAX_LENGTH}} characters, followed by <code>:</code> or <code>=</code>. A name never starts with a digit, so a clock time such as <code>12:30:45</code>, or Zephyr's timestamp in <code data-check="plot" data-expect="temp, hum">[00:00:03.234,000] &lt;inf&gt; sensor: temp: 23 hum: 53</code>, is not a name. The value is a number. Text right after the number is ignored, so <code data-check="values" data-expect="temp = 22.4">temp: 22.4C</code> gives temp = 22.4. Anything else on the line is ignored.</p>
 
 <p><strong>3. Values only</strong></p>
 <pre data-check="plot" data-expect="ch0, ch1, ch2">22.4,55,1013</pre>
 <p class="result">Plotted: ch0, ch1, ch2</p>
-<p>Separators are tried in this order: comma, tab, semicolon, bar (<code>|</code>), then spaces. Every field must be a number, and a line needs at least two. The values are named ch0, ch1 and so on, unless they are named with <a href="#plt-names"><code>plt!</code></a>.</p>
+<p>Separators are tried in this order: comma, tab, semicolon, bar (<code>|</code>), then spaces. Every field is a number or empty, and at least one is a number. An empty field is no value for its place only: <code data-check="plot" data-expect="ch0, ch2">22.4,,1013</code> gives ch0 and ch2. A separator at the end of a line is an empty last field: <code data-check="plot" data-expect="ch0, ch1">22.4,55,</code> gives ch0 and ch1. A place that is empty on every line looked at is not a value. A line of one number alone, <code data-check="plot" data-expect="ch0">23.3</code>, is one value, ch0.</p>
+<p>The values are named by their place in the line, ch0, ch1 and so on, unless they are named with <a href="#plt-names"><code>plt!</code></a>.</p>
 
 <h3 id="plot-choosing">How values are chosen</h3>
 <ul>
   <li>A form is used when at least {{percent:STRUCTURE_MIN_MATCHING_FRACTION}} of the lines looked at are in it.</li>
-  <li>A name becomes a value when it is on at least {{percent:STRUCTURE_KEY_FREQUENCY_THRESHOLD}} of those lines, in the order the firmware prints them. Occasional lines without it are fine.</li>
-  <li>For values only, the most common number of fields is used. A line with another number of fields, or with a field that is not a number, is not plotted. It is still shown and logged.</li>
+  <li>A name becomes a value when it is in at least {{percent:STRUCTURE_KEY_FREQUENCY_THRESHOLD}} of the readings, in the order the firmware prints them. A reading is one line, or several lines in a row until a name comes again, so a reading may be printed over several lines. Occasional readings without a name are fine. Names that never come again, as in messages that each name something different, are not values, and the names taken must be on at least {{percent:STRUCTURE_MIN_MATCHING_FRACTION}} of the lines looked at.</li>
+  <li>For values only, the most common number of fields is used. A line with another number of fields, or with a field that is neither a number nor empty, is not plotted. It is still shown and logged.</li>
   <li>At most {{count:PLOT_MAX_SERIES}} values are followed. Lines that carry more give the first {{count:PLOT_MAX_SERIES}}.</li>
   <li>Only the first {{count:PLOT_MAX_LINE_CHARACTERS}} characters of a line are read for values.</li>
 </ul>
 
+<pre data-check="plot" data-expect="temp, hum">temp: 23
+hum: 53</pre>
+<p class="result">Plotted: temp, hum, each at the time of its own line</p>
+
 <h3 id="plot-numbers">Numbers</h3>
-<p>Write a number with a point as the decimal separator, and an optional sign and exponent: <code>22</code>, <code>-3.5</code>, <code>1.2e-3</code>. Write a digit before the point: <code>0.5</code>, not <code>.5</code>. A decimal comma ends the number: <code data-check="values" data-expect="temp = 3">temp: 3,5</code> gives temp = 3, and <code data-check="plot" data-expect="ch0, ch1">3,5</code> alone is two values, ch0 and ch1.</p>
+<p>Write a number with a point as the decimal separator, and an optional sign and exponent: <code>22</code>, <code>-3.5</code>, <code>1.2e-3</code>. Write a digit before the point: <code>0.5</code>, not <code>.5</code>. A comma ends the number: <code data-check="values" data-expect="temp = 3">temp: 3,5</code> gives temp = 3, and <code data-check="plot" data-expect="ch0, ch1">3,5</code> alone is two values, ch0 and ch1.</p>
+<p>For a board that writes numbers with a decimal comma, switch on <strong>Decimal comma</strong> in <span class="menu">View &gt; Configure plot...</span> and save it as a profile. Then <code data-check="values-comma" data-expect="temp = 3.5">temp: 3,5</code> gives temp = 3.5, a point is not part of a number, and values only are separated by semicolons, tabs, bars or spaces, never commas: <code data-check="values-comma" data-expect="ch0 = 3.5, ch1 = 4.1">3,5;4,1</code> gives ch0 = 3.5 and ch1 = 4.1.</p>
 
 <h3 id="plt">Marking the reading lines: <code>plt:</code></h3>
 <p>When the firmware prints messages and readings, start each reading line with <code>plt:</code>:</p>
@@ -120,7 +126,7 @@ plt: 21.1,51</pre>
 <pre data-check="plot" data-expect="Temperature, Humidity">plt! Temperature,Humidity
 plt: 21.1,51</pre>
 <p class="result">Plotted: Temperature, Humidity</p>
-<p>A line that starts with <code>plt!</code> names the values of values-only lines, in order. It is used when it has as many names as the lines have values, and the first such line wins. Print it before the readings, so that it is among the lines {{const:APP_NAME}} looks at. JSON and name and value lines keep their own names.</p>
+<p>A line that starts with <code>plt!</code> names the values of values-only lines, in order. It is used when it has one name for each value, or one for each field of the line, and the first such line wins. Print it before the readings, so that it is among the lines {{const:APP_NAME}} looks at. JSON and name and value lines keep their own names.</p>
 
 <h3 id="plot-pattern">Any other form: a pattern</h3>
 <p><span class="menu">View &gt; Configure plot...</span> takes a pattern with named groups, such as <code>RPM:\s*(?P&lt;RPM&gt;\d+)</code>. Each named group is a value. <strong>Capture from sample...</strong> builds the pattern for you: click each number in a recent line and give it a name. The pattern is looked for anywhere in the line, and a group that does not hold a number is skipped on that line. A pattern that takes more than {{const:PLOT_REGEX_TIMEOUT_SECONDS}} s on a line skips that line; after {{count:PLOT_REGEX_MAX_CONSECUTIVE_TIMEOUTS}} such lines in a row, the plot stops and says so. A pattern can be saved as a profile.</p>
@@ -128,9 +134,8 @@ plt: 21.1,51</pre>
 <h2 id="csv">CSV logs</h2>
 <p>A log written as CSV gets its columns from JSON objects or from names and values, found as for the plot, with these differences:</p>
 <ul>
-  <li>A name starts with a letter or an underscore, so a clock time such as <code>12:30:45</code> is never read as a name.</li>
   <li>A value is any text up to a space, a comma or a semicolon.</li>
-  <li>A line becomes a row when it has at least {{percent:CSV_ROW_MIN_COLUMN_FRACTION}} of the columns. Other lines are left out of the CSV and kept in the text log.</li>
+  <li>A line becomes a row when it has at least {{percent:CSV_ROW_MIN_COLUMN_FRACTION}} of the columns a line usually carries. When a reading is printed over several lines, each line carries some of them and is a row of its own, with the others empty. Other lines are left out of the CSV and kept in the text log.</li>
   <li>With no names after {{count:CSV_DETECTION_GIVE_UP_LINES}} lines, the CSV has two columns, Timestamp and Data. Values-only lines are written this way.</li>
   <li>A value that a spreadsheet would read as a formula is written with a quote in front of it.</li>
 </ul>
@@ -187,20 +192,8 @@ ESP_LOGE(TAG, "read failed: %d", err);</pre>
 <table class="wrap">
   <thead><tr><th>Firmware prints</th><th>What happens</th><th>Instead</th></tr></thead>
   <tbody>
-    <tr><td>One number alone on each line: <code data-check="plot" data-expect="none">23.3</code></td><td>Not plotted: values only needs two values on a line</td><td>Give it a name: <code data-check="plot" data-expect="temp">temp: 23.3</code></td></tr>
-    <tr><td>Different values on alternating lines</td><td>Not plotted: each name is on only half of the lines</td><td>Print them on one line</td></tr>
     <tr><td>Several kinds of reading line, told apart by their number of fields</td><td>Only the most common number of fields is plotted</td><td>Mark one kind with <code>plt:</code></td></tr>
-    <tr><td>A decimal comma: <code data-check="values" data-expect="temp = 3">temp: 3,5</code></td><td>Read as temp = 3: the comma ends the number</td><td>Use a point: <code data-check="values" data-expect="temp = 3.5">temp: 3.5</code>, which gives temp = 3.5</td></tr>
     <tr><td>Its own times</td><td>Points use the time each line arrived</td><td></td></tr>
   </tbody>
 </table>
-<pre data-check="plot" data-expect="none">temp: 23
-hum: 53</pre>
-<p class="result">Alternating lines like these are not plotted.</p>
-
-<h2 id="known-issues">Known issues</h2>
-<p>Zephyr's default timestamp, as in the line below, is read as a name and a value, so the plot shows an extra value named 00 that is always 0. Untick it in the plot's value list, or print readings with <code>printk("plt: ...")</code> as in the <a href="#example-zephyr">Zephyr example</a>.</p>
-<pre data-check="plot" data-expect="00, temp, hum">[00:00:03.234,000] &lt;inf&gt; sensor: temp: 23 hum: 53</pre>
-<p class="result">Plotted: 00, temp, hum</p>
-<p>A line longer than {{count:SERIAL_MAX_LINE_BYTES}} bytes is kept whole, not cut, when all of it, its line ending included, arrives between two reads of the port.</p>
 <!-- /document -->

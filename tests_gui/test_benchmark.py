@@ -273,6 +273,33 @@ def test_a_container_is_described_by_numbers(monkeypatch: pytest.MonkeyPatch) ->
     assert machine["container_memory_limit"] == 5_368_709_120
 
 
+@pytest.mark.parametrize(("image", "version"), [("", ""), (None, None)])
+def test_a_runner_that_names_no_image_is_written_as_null(
+    monkeypatch: pytest.MonkeyPatch, image: str | None, version: str | None,
+) -> None:
+    for name, value in (("ImageOS", image), ("ImageVersion", version)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    machine = benchmark.describe_machine("runner")
+
+    assert (machine["runner_image"], machine["runner_image_version"]) == (None, None)
+
+
+def test_without_a_port_pair_the_report_says_why_it_was_not_measured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
+    for name in ("_capacity", "_pseudo_terminal", "measure_idle_and_load", "measure_console_full"):
+        monkeypatch.setattr(benchmark, name, lambda *args, **kwargs: None)
+    results = benchmark.Results()
+
+    benchmark._one_run(1, tmp_path, results, [], None)
+
+    assert results.not_measured == {"port_pair": "no pair of joined serial ports was given"}
+
+
 def test_a_measurement_that_could_not_be_made_in_one_run_is_given_in_none() -> None:
     results = benchmark.Results()
     results.add("pty_lines", "Through a pseudo-terminal: lines a second", "lines/s", 1000.0)

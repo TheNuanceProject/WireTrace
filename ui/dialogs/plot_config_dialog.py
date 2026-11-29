@@ -40,6 +40,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -78,6 +79,12 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_PROFILE_NAME = "My Profile"
 _UNSAVED_PROFILE_NAME = "(unsaved)"
+
+# A number as the capture assistant finds it and as the pattern it
+# builds captures it: signed, decimal, scientific; with a decimal point,
+# or with a decimal comma when the profile says numbers use one.
+_POINT_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+_COMMA_NUMBER = r"-?\d+(?:,\d+)?(?:[eE][-+]?\d+)?"
 
 # ── Dialog ───────────────────────────────────────────────────────────────
 
@@ -154,6 +161,23 @@ class PlotConfigDialog(DotGridDialog):
         mode_row.addWidget(self._mode_manual_rb)
         mode_row.addStretch()
         root.addLayout(mode_row)
+
+        # ── How numbers are written ────────────────────────────────
+        numbers_row = QHBoxLayout()
+        numbers_row.setSpacing(metrics.space_4)
+        numbers_label = heading("Numbers")
+        numbers_label.setFixedWidth(metrics.short_label_width)
+        self._decimal_comma_cb = QCheckBox("Decimal comma: 3,5 is three and a half")
+        self._decimal_comma_cb.setToolTip(
+            "On when the board writes numbers with a comma, as in 3,5. "
+            "A point is then not part of a number, and values are not "
+            "separated by commas.",
+        )
+        self._decimal_comma_cb.toggled.connect(self._on_decimal_comma_toggled)
+        numbers_row.addWidget(numbers_label)
+        numbers_row.addWidget(self._decimal_comma_cb)
+        numbers_row.addStretch()
+        root.addLayout(numbers_row)
 
         # ── Profile bar ────────────────────────────────────────────
         profile_row = QHBoxLayout()
@@ -338,16 +362,23 @@ class PlotConfigDialog(DotGridDialog):
             self._mode_group.blockSignals(False)
 
         self._pattern_edit.blockSignals(True)
+        self._decimal_comma_cb.blockSignals(True)
         try:
             self._pattern_edit.setPlainText(profile.pattern)
+            self._decimal_comma_cb.setChecked(profile.decimal_comma)
         finally:
             self._pattern_edit.blockSignals(False)
+            self._decimal_comma_cb.blockSignals(False)
 
         self._refresh_recent_lines()
         self._editing_unsaved = False
         self._update_profile_buttons()
         self._refresh_test_status()
         self._update_apply_state()
+
+    def _on_decimal_comma_toggled(self, _checked: bool) -> None:
+        self._editing_unsaved = True
+        self._refresh_test_status()
 
     def _on_pattern_changed(self) -> None:
         self._editing_unsaved = True
@@ -406,7 +437,7 @@ class PlotConfigDialog(DotGridDialog):
         if len(pattern) > PROFILE_PATTERN_MAX:
             return None, f"Pattern exceeds {PROFILE_PATTERN_MAX} characters."
         try:
-            return RegexParser(pattern), ""
+            return RegexParser(pattern, self._decimal_comma_cb.isChecked()), ""
         except RegexParserError as exc:
             return None, str(exc)
 
@@ -566,12 +597,13 @@ class PlotConfigDialog(DotGridDialog):
         ):
             return
 
+        decimal_comma = self._decimal_comma_cb.isChecked()
         try:
             if self._mode_auto_rb.isChecked():
-                profile = PlotConfig.auto(name)
+                profile = PlotConfig.auto(name, decimal_comma)
             else:
                 pattern = self._pattern_edit.toPlainText().strip()
-                profile = PlotConfig.manual(name, pattern)
+                profile = PlotConfig.manual(name, pattern, decimal_comma)
             self._store.upsert(profile)
         except ValueError as exc:
             tell(self, "Cannot save profile", str(exc))
@@ -655,7 +687,7 @@ class PlotConfigDialog(DotGridDialog):
             )
             return
         line = item.text()
-        sub = _CaptureAssistantDialog(line, self)
+        sub = _CaptureAssistantDialog(line, self._decimal_comma_cb.isChecked(), self)
         if sub.exec() == QDialog.DialogCode.Accepted:
             pattern = sub.generated_pattern()
             if pattern:
@@ -665,8 +697,20 @@ class PlotConfigDialog(DotGridDialog):
     # ── Apply ────────────────────────────────────────────────────────────
 
     def _on_apply(self) -> None:
+        decimal_comma = self._decimal_comma_cb.isChecked()
+        current = self._current_profile_or_none()
         if self._mode_auto_rb.isChecked():
-            cfg = PlotConfig.auto()  # canonical Auto-detect
+            if (current is not None
+                    and current.mode == "auto"
+                    and current.decimal_comma == decimal_comma
+                    and not self._editing_unsaved):
+                cfg = current
+            elif not decimal_comma:
+                cfg = PlotConfig.auto()  # canonical Auto-detect
+            else:
+                # Anonymous in-flight config; the user can Save as if
+                # they want it persisted.
+                cfg = PlotConfig.auto(_UNSAVED_PROFILE_NAME, decimal_comma)
         else:
             parser, err = self._build_parser_or_none()
             if parser is None:
@@ -674,7 +718,6 @@ class PlotConfigDialog(DotGridDialog):
                 tell(self, "Cannot apply", err)
                 return
             pattern = self._pattern_edit.toPlainText().strip()
-            current = self._current_profile_or_none()
             # If the user is on a manual profile and hasn't modified
             # the pattern, keep the original profile name. Otherwise
             # use the name "(unsaved)": the engine ignores names, and
@@ -682,12 +725,13 @@ class PlotConfigDialog(DotGridDialog):
             if (current is not None
                     and current.mode == "manual"
                     and current.pattern == pattern
+                    and current.decimal_comma == decimal_comma
                     and not self._editing_unsaved):
                 cfg = current
             else:
                 # Anonymous in-flight config; the user can Save as if
                 # they want it persisted.
-                cfg = PlotConfig.manual(_UNSAVED_PROFILE_NAME, pattern)
+                cfg = PlotConfig.manual(_UNSAVED_PROFILE_NAME, pattern, decimal_comma)
 
         self.configChanged.emit(cfg)
         self.accept()
@@ -708,7 +752,7 @@ class _CaptureAssistantDialog(DotGridDialog):
     pattern matches the same shape of line.
     """
 
-    def __init__(self, line: str, parent: QWidget | None = None) -> None:
+    def __init__(self, line: str, decimal_comma: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Capture from sample")
         keep_least_size(
@@ -717,7 +761,8 @@ class _CaptureAssistantDialog(DotGridDialog):
         self.setModal(True)
 
         self._line = line
-        self._tokens = self._tokenize(line)
+        self._number = _COMMA_NUMBER if decimal_comma else _POINT_NUMBER
+        self._tokens = self._tokenize(line, decimal_comma)
         # The name given to each selected token, by token index.
         self._selected_names: dict[int, str] = {}
 
@@ -725,17 +770,15 @@ class _CaptureAssistantDialog(DotGridDialog):
         self._refresh_preview()
 
     @staticmethod
-    def _tokenize(line: str) -> list[tuple[str, bool]]:
+    def _tokenize(line: str, decimal_comma: bool = False) -> list[tuple[str, bool]]:
         """Split into (text, is_numeric) tokens.
 
-        Numeric tokens are runs of digits, optional decimal point,
-        optional sign, and optional scientific exponent. Everything
-        else is preserved as literal interstitial text.
+        Numeric tokens are runs of digits, an optional decimal point (a
+        comma with ``decimal_comma``), optional sign, and optional
+        scientific exponent. Everything else is preserved as literal
+        interstitial text.
         """
-        # Numeric: optional sign, digits, optional decimal, optional exponent
-        pattern = re.compile(
-            r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?",
-        )
+        pattern = re.compile(_COMMA_NUMBER if decimal_comma else _POINT_NUMBER)
         out: list[tuple[str, bool]] = []
         last = 0
         for m in pattern.finditer(line):
@@ -913,8 +956,7 @@ class _CaptureAssistantDialog(DotGridDialog):
         for i, (text, is_num) in enumerate(self._tokens):
             if is_num and i in self._selected_names:
                 name = self._selected_names[i]
-                # A generous numeric class: signed, decimal, scientific.
-                parts.append(rf"(?P<{name}>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)")
+                parts.append(rf"(?P<{name}>{self._number})")
             else:
                 # Literal text is escaped; runs of whitespace become \s+
                 # so small formatting changes do not break the pattern.

@@ -249,7 +249,7 @@ jobs:
 
       - name: Sign the program
         if: env.SIGN == 'true'
-        uses: signpath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3.0
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -283,7 +283,7 @@ jobs:
 
       - name: Sign the installer
         if: env.SIGN == 'true'
-        uses: signpath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3.0
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -359,13 +359,15 @@ jobs:
       - name: Put the benchmarks together
         run: python tools/benchmark.py --merge benchmarks/*.json --output release/benchmarks.json
 
-      # The licence texts, a bill of materials, the checksums of every
+      # The licence texts, a bill of materials, the user guide and the
+      # line format reference for the website, the checksums of every
       # file, and the update manifest, which is not yet signed.
       - name: Describe the release
         run: |
           version="$(python -c 'import version; print(version.APP_VERSION)')"
           cp resources/licenses/THIRD_PARTY_LICENSES.txt release/
           python tools/collect_licenses.py --sbom "release/WireTrace-v${version}.cdx.json"
+          python tools/make_web_documents.py release
           python tools/release_manifest.py release
           cat release/SHA256SUMS
 

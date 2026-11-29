@@ -60,13 +60,14 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from app.constants import (
     INSTALLER_CHOICES_FILE,
     INSTALLER_CHOICES_SECTION,
+    INSTALLER_RETIRED_UPDATE_CHECK_KEY,
     INSTALLER_UPDATE_CHECK_KEY,
     WINDOWS_INSTALLER_MUTEX,
 )
 from app.licenses import ENCODING, SYSTEM_LICENSE_SUFFIX, SYSTEM_LICENSES_DIR
 from app.privacy_policy import POLICY_FILENAME, PolicyError, parse_policy, to_plain_text
 from tools import collect_licenses
-from updater.install import UPDATE_CHECK_OPTION, system_name
+from updater.install import system_name
 from updater.manifest import ManifestError, decode_public_key
 from version import (
     APP_AUTHOR,
@@ -78,6 +79,8 @@ from version import (
     COPYRIGHT,
     LINUX_APPIMAGE_NAME,
     LINUX_DEB_NAME,
+    UPDATE_CHECK_EXPLANATION,
+    UPDATE_CHECK_OPTION,
     UPDATE_PUBLIC_KEYS,
     WINDOWS_INSTALLER_NAME,
 )
@@ -717,14 +720,19 @@ def installer_definitions(privacy_file: Path, output_dir: Path) -> dict[str, str
         "IconFile": str(PROJECT_ROOT / "resources" / f"{_ICON_NAME}.ico"),
         "PrivacyFile": str(privacy_file),
         "UpdateOption": UPDATE_CHECK_OPTION,
+        "UpdateExplanation": UPDATE_CHECK_EXPLANATION,
         "ChoicesFile": INSTALLER_CHOICES_FILE,
         "ChoicesSection": INSTALLER_CHOICES_SECTION,
         "ChoicesKey": INSTALLER_UPDATE_CHECK_KEY,
+        "RetiredChoicesKey": INSTALLER_RETIRED_UPDATE_CHECK_KEY,
     }
     for name, value in definitions.items():
         # The script places these inside quoted strings.
         if not value or any(character in value for character in "\"'\r\n"):
             raise BuildError(f"the installer cannot be given {name} as it is: {value!r}")
+    # Placed in a message of the installer, where % starts a placeholder.
+    if "%" in definitions["UpdateExplanation"]:
+        raise BuildError("the installer cannot be given UpdateExplanation with a %")
     return definitions
 
 

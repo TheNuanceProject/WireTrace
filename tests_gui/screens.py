@@ -68,7 +68,7 @@ def _dialogs(
         ("Saved commands", lambda: SavedCommandsDialog(["AT", "AT+GMR"])),
         ("Configure plot, automatic", lambda: plot_config(manual=False)),
         ("Configure plot, manual", lambda: plot_config(manual=True)),
-        ("Capture from sample", lambda: _CaptureAssistantDialog(_SAMPLE, None)),
+        ("Capture from sample", lambda: _CaptureAssistantDialog(_SAMPLE, False, None)),
         ("Update", update),
         ("Text prompt", lambda: messages.TextPrompt("Rename profile", "New name", "Bench")),
         ("Third-party licences", LicensesDialog),

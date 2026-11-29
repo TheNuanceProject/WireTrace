@@ -73,6 +73,12 @@ class Task(QObject):
         self._thread = threading.Thread(target=self._run, name="wiretrace-update", daemon=True)
         self._thread.start()
 
+    def wait(self, timeout_s: float) -> None:
+        """Wait at most ``timeout_s`` for the work to end, without handling
+        any event: for an application that is closing."""
+        if self._thread is not None:
+            self._thread.join(timeout_s)
+
     def cancel(self) -> None:
         """Ask the work to stop. It does so at its next opportunity."""
         self._cancel.set()

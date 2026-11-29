@@ -16,6 +16,7 @@ import updater.install as install
 from app.constants import (
     INSTALLER_CHOICES_FILE,
     INSTALLER_CHOICES_SECTION,
+    INSTALLER_RETIRED_UPDATE_CHECK_KEY,
     INSTALLER_UPDATE_CHECK_KEY,
 )
 from updater.install import (
@@ -324,6 +325,11 @@ class TestInstallerUpdateChoice:
         assert installer_update_choice() is False
 
     def test_no_file_means_the_installer_did_not_ask(self, installed):
+        assert installer_update_choice() is None
+
+    def test_the_choice_an_earlier_version_recorded_is_not_read(self, installed):
+        installed.write_text(f"[{INSTALLER_CHOICES_SECTION}]\n{INSTALLER_RETIRED_UPDATE_CHECK_KEY}=true\n",
+                             encoding="utf-8")
         assert installer_update_choice() is None
 
     @pytest.mark.parametrize("content", ["", "not an ini file", "[Updates]\ncheck=perhaps\n",

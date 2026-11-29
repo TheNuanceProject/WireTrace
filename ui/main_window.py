@@ -16,11 +16,13 @@ This module does not touch serial I/O or log files.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -44,16 +46,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import ConfigManager
+from app.config import UPDATE_SETTINGS, ConfigManager
 from app.constants import (
     DEFAULT_FONT_SIZE,
+    DELETION_CLOSE_WAIT_S,
     FIELD_SEPARATOR,
     FONT_SIZE_MAX,
     FONT_SIZE_MIN,
     FONT_SIZE_STEP,
+    MS_PER_HOUR,
     PORT_TAB_NAME_MAX,
     SAVED_COMMAND_SHORTCUTS,
     TIMESTAMP_MODE_NAMES,
+    UPDATE_REMINDER_LOOK_HOURS,
     UPDATE_SNOOZE_HOURS,
     USAGE_QUESTION_MAX_SHOWINGS,
     DisplayMode,
@@ -86,14 +91,22 @@ from ui.widgets.status_dot import LinkState, state_icon
 from ui.widgets.styling import plain_tooltip, set_compact
 from ui.widgets.toast import Toast
 from ui.window_geometry import visible_geometry
-from updater.install import UpdateApplyError, installation_lines, launch_update, prepare_update
+from updater.install import (
+    UpdateApplyError,
+    install_channel,
+    installation_lines,
+    launch_update,
+    prepare_update,
+    system_name,
+)
 from updater.manifest import PlatformRelease, Release, ReleaseManifest
+from updater.messages import MessageCentre
 from updater.return_dialog import ReturnDialog
 from updater.update_dialog import UpdateAnswer, UpdateDialog
 from updater.update_manager import UpdateManager
 from updater.usage import Feature, Problem, UsageStatistics
 from version import (
-    APP_ISSUES_URL,
+    APP_FEEDBACK_URL,
     APP_NAME,
     APP_PRIVACY_URL,
     APP_VERSION,
@@ -109,6 +122,11 @@ logger = logging.getLogger(__name__)
 
 #: The key of the bar that asks about usage statistics.
 _BANNER_USAGE = "usage"
+#: The key of the bar that reminds that automatic update checks can be
+#: turned on.
+_BANNER_UPDATES = "update checks"
+#: The key of the bar that shows a message from The Nuance Project.
+_BANNER_MESSAGE = "message"
 
 #: How the diagnostic summary names the state of an open port.
 _LINK_WORDS = {
@@ -275,6 +293,7 @@ class MainWindow(QMainWindow):
         transport_factory: TransportFactory = open_serial_transport,
         updates: UpdateManager | None = None,
         usage: UsageStatistics | None = None,
+        messages: MessageCentre | None = None,
         diagnostics: DiagnosticLog | None = None,
         read_ports: PortLister = read_identities,
     ) -> None:
@@ -301,6 +320,20 @@ class MainWindow(QMainWindow):
         self._updates.return_found.connect(self._offer_return)
         self._updates.return_not_found.connect(self._on_return_not_found)
         self._usage = usage if usage is not None else UsageStatistics(config, self)
+        self._messages = messages if messages is not None else MessageCentre(config, self)
+        self._updates.checked_automatically.connect(self._messages.fetch)
+        self._messages.arrived.connect(self._show_waiting_message)
+        #: Whether a message was shown in this run, and whether the
+        #: questions of a start are over, so a message waits for them.
+        self._message_shown = False
+        self._questions_over = False
+        self._after_usage_question: Callable[[], None] | None = None
+        self._after_update_reminder: Callable[[], None] | None = None
+        # Once the questions of a start are over, an open window looks now
+        # and then whether the reminder about automatic checks is due.
+        self._reminder_look = QTimer(self)
+        self._reminder_look.setInterval(UPDATE_REMINDER_LOOK_HOURS * MS_PER_HOUR)
+        self._reminder_look.timeout.connect(self._look_at_update_reminder)
         #: This run's diagnostic log; None when it is not kept (in tests).
         self._diagnostics = diagnostics
         #: The tour under way, and what to do once it ends.
@@ -711,7 +744,8 @@ class MainWindow(QMainWindow):
         self._act_return = mark(add(menu, "", self.return_to_previous_version), Target.MENU_RETURN)
         self._name_return(self._updates.returnable)
         menu.addSeparator()
-        add(menu, "Report a problem", self._report_problem)
+        mark(add(menu, "Messages", self._show_messages), Target.MENU_MESSAGES)
+        mark(add(menu, "Send feedback...", self._send_feedback), Target.MENU_FEEDBACK)
         mark(add(menu, "Open diagnostic logs", self._open_diagnostic_logs), Target.MENU_DIAGNOSTIC_LOGS)
         add(menu, "Copy diagnostic summary", self._copy_diagnostic_summary)
         menu.addSeparator()
@@ -875,6 +909,9 @@ class MainWindow(QMainWindow):
     def _open_preferences(self) -> None:
         dialog = self.preferences_dialog()
         sharing = self._config.usage_statistics
+        # As the dialog shows it: another window may have changed it.
+        self._config.refresh(UPDATE_SETTINGS)
+        automatic = self._config.check_updates_on_startup
         saved = dialog.exec() == dialog.DialogCode.Accepted
 
         # The dialog may have changed any of these, by Save or by
@@ -887,6 +924,10 @@ class MainWindow(QMainWindow):
         self._apply_preferences_to_tabs()
         self._alert_notifier.apply_preferences()
         self._updates.reconsider()
+        if automatic and not self._config.check_updates_on_startup:
+            # Turned off on purpose: the reminder waits as it does once closed.
+            self._updates.remind_later(closed=True)
+        self._look_at_update_reminder()
         if self._config.usage_statistics != sharing:
             self._usage.apply_setting()
         if saved:
@@ -932,9 +973,44 @@ class MainWindow(QMainWindow):
 
         ShortcutsDialog(self).exec()
 
-    def _report_problem(self) -> None:
-        if not QDesktopServices.openUrl(QUrl(APP_ISSUES_URL)):
-            self._notify(Toast.warning, f"The page could not be opened: {APP_ISSUES_URL}")
+    def _send_feedback(self) -> None:
+        """Open the website's feedback page, which fills in what a report
+        needs: the version, the system and the kind of installation."""
+        query = urlencode({"version": APP_VERSION, "system": system_name(), "channel": install_channel()})
+        address = f"{APP_FEEDBACK_URL}?{query}"
+        if not QDesktopServices.openUrl(QUrl(address)):
+            self._notify(Toast.warning, f"The page could not be opened: {APP_FEEDBACK_URL}")
+
+    def _show_messages(self) -> None:
+        from ui.dialogs.messages_dialog import MessagesDialog
+
+        MessagesDialog(self._messages, self).exec()
+
+    def _show_waiting_message(self) -> None:
+        """Show one unread message as a bar above the tabs, once in a run
+        and after the questions of a start."""
+        if self._message_shown or not self._questions_over or not self._config.show_messages:
+            return
+        message = self._messages.next_unread()
+        if message is None:
+            return
+        self._message_shown = True
+
+        def done() -> None:
+            self._window_banners.clear(_BANNER_MESSAGE)
+            self._messages.mark_read(message)
+
+        def follow() -> None:
+            done()
+            if message.link_url is not None and not QDesktopServices.openUrl(QUrl(message.link_url)):
+                self._notify(Toast.warning, f"The page could not be opened: {message.link_url}")
+
+        # A button reads "&" as its shortcut mark; the label is shown as written.
+        actions = () if message.link_label is None else (BannerAction(message.link_label.replace("&", "&&"), follow),)
+        self._window_banners.show_banner(
+            _BANNER_MESSAGE, banners.INFO, message.title, message.detail, actions,
+            on_dismiss=lambda: self._messages.mark_read(message),
+        )
 
     def _diagnostic_log_dir(self) -> Path:
         if self._diagnostics is not None:
@@ -1068,8 +1144,72 @@ class MainWindow(QMainWindow):
         if then is not None:
             then()
 
-    def ask_about_usage_statistics(self) -> None:
-        """Ask, once, whether usage statistics may be shared.
+    def ask_first_questions(self) -> None:
+        """Ask what is still to be asked, one question at a time: the
+        reminder about automatic update checks, then about usage
+        statistics; then show a message waiting to be read."""
+        def then_usage() -> None:
+            self.ask_about_usage_statistics(then=self._questions_answered)
+
+        if not self.ask_about_update_checks(then=then_usage):
+            then_usage()
+
+    def _questions_answered(self) -> None:
+        self._questions_over = True
+        self._reminder_look.start()
+        self._show_waiting_message()
+
+    def ask_about_update_checks(self, then: Callable[[], None]) -> bool:
+        """Remind, while automatic update checks are off, that they can be
+        turned on; ``then`` follows the answer. Whether the reminder was
+        shown.
+
+        Remind me later puts it off for longer than closing it does.
+        """
+        if not self._updates.reminder_due():
+            return False
+        self._show_update_reminder(then)
+        return True
+
+    def _show_update_reminder(self, then: Callable[[], None] | None = None) -> None:
+        self._after_update_reminder = then
+        updates = self._updates
+        self._window_banners.show_banner(
+            _BANNER_UPDATES, banners.INFO,
+            "Check for new versions automatically?",
+            f"Get new versions of {APP_NAME}, including security fixes, as soon as they "
+            "are out. You decide whether to install.",
+            (
+                BannerAction("Turn on", lambda: self._answer_update_reminder(updates.turn_on_automatic_checks)),
+                BannerAction("Remind me later", lambda: self._answer_update_reminder(updates.remind_later)),
+            ),
+            on_dismiss=lambda: self._answer_update_reminder(lambda: updates.remind_later(closed=True)),
+        )
+
+    def _answer_update_reminder(self, answer: Callable[[], None]) -> None:
+        self._window_banners.clear(_BANNER_UPDATES)
+        answer()
+        self._end_update_reminder()
+
+    def _end_update_reminder(self) -> None:
+        then, self._after_update_reminder = self._after_update_reminder, None
+        if then is not None:
+            then()
+
+    def _look_at_update_reminder(self) -> None:
+        """Show the reminder once it is due again, and take it away once
+        it is not, as when automatic checks were turned on elsewhere."""
+        shown = self._window_banners.banner(_BANNER_UPDATES) is not None
+        due = self._updates.reminder_due()
+        if shown and not due:
+            self._window_banners.clear(_BANNER_UPDATES)
+            self._end_update_reminder()
+        elif due and not shown and self._questions_over:
+            self._show_update_reminder()
+
+    def ask_about_usage_statistics(self, then: Callable[[], None] | None = None) -> None:
+        """Ask, once, whether usage statistics may be shared; ``then``
+        follows the answer, or follows at once when nothing is asked.
 
         The question is a bar above the tabs that blocks nothing. It is
         shown on a later start once more only if the window was closed
@@ -1080,7 +1220,10 @@ class MainWindow(QMainWindow):
             config.usage_question_answered
             or config.usage_question_shown >= USAGE_QUESTION_MAX_SHOWINGS
         ):
+            if then is not None:
+                then()
             return
+        self._after_usage_question = then
         config.usage_question_shown += 1
         config.save()
         self._window_banners.show_banner(
@@ -1104,6 +1247,9 @@ class MainWindow(QMainWindow):
                 Toast.success,
                 "Thank you. Usage statistics are shared; you can change this in Preferences.",
             )
+        then, self._after_usage_question = self._after_usage_question, None
+        if then is not None:
+            then()
 
     def _show_privacy_policy(self) -> None:
         if not QDesktopServices.openUrl(QUrl(APP_PRIVACY_URL)):
@@ -1372,6 +1518,15 @@ class MainWindow(QMainWindow):
         self.save_window_state()
         self._config.save()
         self.shutdown_all_tabs()
+        # Off the screen first: a deletion request the user asked for is
+        # given a short while, shared by both kinds, to go before the window ends.
+        self.hide()
+        senders = (self._updates.count, self._usage)
+        for sender in senders:
+            sender.send_final_deliveries()
+        deadline = time.monotonic() + DELETION_CLOSE_WAIT_S
+        for sender in senders:
+            sender.wait_for_deliveries(max(0.0, deadline - time.monotonic()))
         event.accept()
 
     def _may_exit(self) -> bool:

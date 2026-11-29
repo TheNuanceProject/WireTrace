@@ -86,8 +86,10 @@ class LineFramer:
         """Add received bytes and return every line they complete.
 
         Returned lines exclude their terminator. Bytes after the last
-        terminator are kept for the next call. A stream with no
-        terminator at all is returned in pieces of the maximum length.
+        terminator are kept for the next call. A line longer than the
+        maximum length is returned in pieces of that length, the last
+        piece holding what is left, however the line arrives: whole in
+        one read, or over many, or with no terminator at all.
         """
         if self._skip_leading_lf and data:
             self._skip_leading_lf = False
@@ -104,20 +106,28 @@ class LineFramer:
         else:
             self._partial = parts.pop()
 
-        lines = [part.rstrip(_LINE_ENDINGS) for part in parts]
-        if lines and self._splitting_long_line:
+        ended = [part.rstrip(_LINE_ENDINGS) for part in parts]
+        if ended and self._splitting_long_line:
             # The terminator of a line that was already returned in
             # pieces: what precedes it is the last piece, and an empty
             # last piece is not a blank line.
             self._splitting_long_line = False
-            if not lines[0]:
-                del lines[0]
+            if not ended[0]:
+                del ended[0]
+        lines = [piece for line in ended for piece in self._pieces(line)]
 
         while len(self._partial) >= self._max_line_bytes:
             lines.append(self._partial[:self._max_line_bytes])
             self._partial = self._partial[self._max_line_bytes:]
             self._splitting_long_line = True
         return lines
+
+    def _pieces(self, line: bytes) -> list[bytes]:
+        """``line`` in pieces of at most the maximum length; an empty
+        line stays one empty line."""
+        if len(line) <= self._max_line_bytes:
+            return [line]
+        return [line[start:start + self._max_line_bytes] for start in range(0, len(line), self._max_line_bytes)]
 
     def flush(self) -> list[bytes]:
         """Return the unterminated remainder as a final line, if any."""

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from tools import release_keys, release_manifest, sign_manifest
 from updater.manifest import (
@@ -155,6 +156,30 @@ class TestKeys:
         assert release_keys.main(["show", str(key_file)]) == 0
         key = release_keys.load_key(key_file, PASSPHRASE)
         assert release_keys.public_text(key) in capsys.readouterr().out
+
+
+    def test_worker_secret_is_the_key_the_server_signs_with_and_only_to_a_pipe(
+        self, key_file, monkeypatch, capsys,
+    ):
+        monkeypatch.setattr(release_keys.getpass, "getpass", lambda prompt: PASSPHRASE)
+        monkeypatch.setattr(release_keys.sys.stdout, "isatty", lambda: False)
+        assert release_keys.main(["worker-secret", str(key_file)]) == 0
+        jwk = json.loads(capsys.readouterr().out)
+        key = release_keys.load_key(key_file, PASSPHRASE)
+
+        assert set(jwk) == {"kty", "crv", "d", "x"} and (jwk["kty"], jwk["crv"]) == ("OKP", "Ed25519")
+        seed = base64.urlsafe_b64decode(jwk["d"] + "=" * (-len(jwk["d"]) % 4))
+        rebuilt = Ed25519PrivateKey.from_private_bytes(seed)
+        assert release_keys.public_bytes(rebuilt) == release_keys.public_bytes(key)
+        assert base64.urlsafe_b64decode(jwk["x"] + "=" * (-len(jwk["x"]) % 4)) == release_keys.public_bytes(key)
+
+    def test_worker_secret_is_never_written_to_the_screen(self, key_file, monkeypatch, capsys):
+        monkeypatch.setattr(release_keys.getpass, "getpass", lambda prompt: PASSPHRASE)
+        monkeypatch.setattr(release_keys.sys.stdout, "isatty", lambda: True)
+        assert release_keys.main(["worker-secret", str(key_file)]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "only to a pipe" in captured.err
 
 
 class TestReleaseNotes:

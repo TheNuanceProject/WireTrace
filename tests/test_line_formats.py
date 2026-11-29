@@ -182,6 +182,15 @@ def _values(lines: list[str]) -> str:
     return ", ".join(f"{name} = {value:g}" for name, value in values.items()) or _NOTHING
 
 
+def _values_comma(lines: list[str]) -> str:
+    """As ``_values``, for a profile whose numbers use a decimal comma."""
+    pipeline = ParserPipeline(decimal_comma=True)
+    if pipeline.detect(_cycled(lines, PLOT_AUTODETECT_SAMPLE_SIZE)) is None:
+        return _NOTHING
+    values = pipeline.extract(lines[-1]) or {}
+    return ", ".join(f"{name} = {value:g}" for name, value in values.items()) or _NOTHING
+
+
 def _restart(lines: list[str]) -> str:
     detector = ResetDetector()
     reasons = [reason for line in lines if (reason := detector.check(line)) is not None]
@@ -196,7 +205,10 @@ def _csv(lines: list[str]) -> str:
     return engine.header
 
 
-_CHECKS = {"level": _level, "plot": _plot, "values": _values, "restart": _restart, "csv": _csv}
+_CHECKS = {
+    "level": _level, "plot": _plot, "values": _values, "values-comma": _values_comma,
+    "restart": _restart, "csv": _csv,
+}
 
 
 # ── The tests ───────────────────────────────────────────────────────────────

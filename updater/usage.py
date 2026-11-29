@@ -30,10 +30,9 @@ closing, and ``closed_unexpectedly`` is noted for the last day it noted.
 
 Switching the statistics off deletes the identifier, the notes and the
 waiting reports at once, and sends a request to delete every record the
-server holds for that identifier, again at every start and every hour
-until it is delivered. Once delivered, it is delivered a second time
-``USAGE_DELETION_CONFIRM_AFTER_S`` later, so a report that was already on
-its way, from this window or another, is deleted too. Switching them on
+server holds for that identifier, delivered twice as ``updater.posting``
+delivers every deletion request, so a report that was already on its
+way, from this window or another, is deleted too. Switching them on
 again makes a new identifier.
 
 What a report holds is stated, field by field, in the privacy policy,
@@ -60,27 +59,35 @@ from PySide6.QtGui import QGuiApplication
 from app._atomic import atomic_write_text
 from app.config import ConfigManager
 from app.constants import (
+    DELETION_START_DELAY_S,
     MS_PER_SECOND,
     SHARED_FILE_LOCK_SUFFIX,
     SHARED_FILE_LOCK_TIMEOUT_S,
     THEME_FOLLOW_SYSTEM,
-    USAGE_ANSWER_MAX_BYTES,
     USAGE_DAY_CHANGE_DELAY_S,
-    USAGE_DELETION_CONFIRM_AFTER_S,
-    USAGE_DELETION_RETRY_S,
     USAGE_NOTES_FILENAME,
     USAGE_REPORT_MAX_AGE_DAYS,
     USAGE_RUNS_FOLDER,
     USAGE_SEND_DELAY_S,
     USAGE_SEND_SPACING_MAX_S,
     USAGE_SEND_SPACING_MIN_S,
-    USAGE_SEND_TIMEOUT_S,
     ThemeID,
 )
 from app.file_lock import FileLock, held_lock
 from updater.background import Task
-from updater.download import DownloadError, Opener, send
-from updater.install import architecture, install_channel, system_name, user_agent
+from updater.download import DownloadError, Opener
+from updater.install import architecture, install_channel, system_name
+from updater.posting import (
+    NUMBER,
+    Answered,
+    Deletion,
+    DeletionSender,
+    finished,
+    note_answered,
+    post,
+    read_deletions,
+    with_deletion,
+)
 from version import APP_VERSION, USAGE_DELETE_URL, USAGE_REPORT_URL
 
 logger = logging.getLogger(__name__)
@@ -176,16 +183,11 @@ _PERCENT = 100
 #: A name WireTrace gives its own version, system, processor or kind of
 #: installation. Anything else read from the file is not trusted.
 _TOKEN = re.compile(r"[A-Za-z0-9_.+-]{1,32}")
-#: An installation identifier: 128 random bits as lowercase hex.
-_INSTALLATION = re.compile(r"[0-9a-f]{32}")
 _INSTALLATION_BYTES = 16
 #: The name of one run's lock: 64 random bits as lowercase hex.
 _RUN = re.compile(r"[0-9a-f]{16}")
 _RUN_BYTES = 8
 _RUN_LOCK_SUFFIX = ".lock"
-_HTTP_OK_FIRST, _HTTP_OK_LAST = 200, 299
-_HTTP_REFUSED_FIRST, _HTTP_REFUSED_LAST = 400, 499
-_HTTP_TOO_MANY = 429
 #: What a report names a system or processor by when the system's own
 #: name for it is not one WireTrace can send.
 _OTHER = "other"
@@ -312,24 +314,6 @@ class _Waiting:
     report: dict[str, object]
 
 
-@dataclass(frozen=True)
-class _Deletion:
-    """A request to delete what the server holds for an identifier.
-
-    ``first_delivered`` is when it was first delivered, by the computer's
-    clock; it is delivered once more after that, and then forgotten.
-    """
-
-    installation: str
-    first_delivered: datetime | None = None
-
-    def stored(self) -> dict[str, object]:
-        return {
-            "installation": self.installation,
-            "first_delivered": self.first_delivered.isoformat() if self.first_delivered is not None else None,
-        }
-
-
 @dataclass
 class _State:
     """Everything the file holds. An empty state is no file at all."""
@@ -337,7 +321,7 @@ class _State:
     installation: str | None = None
     notes: _DayNotes | None = None
     waiting: list[_Waiting] = field(default_factory=list)
-    deletions: list[_Deletion] = field(default_factory=list)
+    deletions: list[Deletion] = field(default_factory=list)
     #: Each run that holds a lock, and the last day it noted.
     runs: dict[str, date] = field(default_factory=dict)
 
@@ -372,7 +356,7 @@ def _token(value: object) -> str:
 
 
 def _identifier(value: object) -> str:
-    if not isinstance(value, str) or _INSTALLATION.fullmatch(value) is None:
+    if not isinstance(value, str) or NUMBER.fullmatch(value) is None:
         raise _Invalid("not an installation identifier")
     return value
 
@@ -393,25 +377,6 @@ def _count(value: object, kept: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise _Invalid(f"not a count: {value!r}")
     return min(value, kept)
-
-
-def _moment(value: object) -> datetime:
-    if not isinstance(value, str):
-        raise _Invalid(f"not a time: {value!r}")
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise _Invalid(f"not a time: {value!r}") from exc
-
-
-def _parse_deletion(stored: object) -> _Deletion:
-    if not isinstance(stored, dict) or set(stored) != {"installation", "first_delivered"}:
-        raise _Invalid("a deletion request does not have the fields of one")
-    delivered = stored["first_delivered"]
-    return _Deletion(
-        installation=_identifier(stored["installation"]),
-        first_delivered=_moment(delivered) if delivered is not None else None,
-    )
 
 
 def _day(value: object) -> date:
@@ -472,7 +437,7 @@ def _parse_state(stored: object) -> _State:
     waiting = stored.get("waiting")
     deletions = stored.get("deletions")
     runs = stored.get("runs")
-    if not isinstance(waiting, list) or not isinstance(deletions, list) or not isinstance(runs, dict):
+    if not isinstance(waiting, list) or not isinstance(runs, dict):
         raise _Invalid("the file does not have the parts of a notes file")
     parsed_waiting = []
     for item in waiting:
@@ -488,7 +453,7 @@ def _parse_state(stored: object) -> _State:
         installation=_identifier(installation) if installation is not None else None,
         notes=_parse_notes(notes) if notes is not None else None,
         waiting=parsed_waiting,
-        deletions=list({item.installation: item for item in map(_parse_deletion, deletions)}.values()),
+        deletions=read_deletions(deletions),
         runs=parsed_runs,
     )
 
@@ -534,7 +499,10 @@ class UsageStatistics(QObject):
         self._session_started: datetime | None = None
         self._report_task: Task | None = None
         self._report_item: _Waiting | None = None
-        self._deletion_task: Task | None = None
+        self._deletions = DeletionSender(
+            USAGE_DELETE_URL, "Deletion request", self._kept_deletions, self._note_deletions,
+            now, opener, self,
+        )
 
         self._send_soon = QTimer(self)
         self._send_soon.setSingleShot(True)
@@ -545,9 +513,6 @@ class UsageStatistics(QObject):
         self._session = QTimer(self)
         self._session.setSingleShot(True)
         self._session.timeout.connect(self._on_session_threshold)
-        self._deletion_retry = QTimer(self)
-        self._deletion_retry.setSingleShot(True)
-        self._deletion_retry.timeout.connect(self._send_deletions)
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -572,16 +537,25 @@ class UsageStatistics(QObject):
 
     @property
     def sending(self) -> bool:
-        return any(task is not None and task.running for task in (self._report_task, self._deletion_task))
+        return (self._report_task is not None and self._report_task.running) or self._deletions.sending
 
     def start(self) -> None:
         """Begin, as the setting says: note and send, or end what is kept."""
         self.apply_setting()
 
+    def send_final_deliveries(self) -> None:
+        """WireTrace is closing: send a deletion request never delivered."""
+        self._deletions.send_final()
+
+    def wait_for_deliveries(self, timeout_s: float) -> None:
+        """Wait at most ``timeout_s`` for that delivery."""
+        self._deletions.wait_final(timeout_s)
+
     def stop(self) -> None:
         """WireTrace is closing normally: let this window's run go."""
-        for timer in (self._send_soon, self._day_change, self._session, self._deletion_retry):
+        for timer in (self._send_soon, self._day_change, self._session):
             timer.stop()
+        self._deletions.stop()
         run = self._run
         if run is not None:
             self._update(lambda state: state.runs.pop(run, None) is not None)
@@ -671,7 +645,7 @@ class UsageStatistics(QObject):
         self._send_soon.start(USAGE_SEND_DELAY_S * MS_PER_SECOND)
         self._schedule_day_change()
         self._schedule_session()
-        self._schedule_deletions(USAGE_SEND_DELAY_S)
+        self._deletions.schedule(DELETION_START_DELAY_S)
 
     def _end(self) -> None:
         """Statistics are off: forget everything but deletions to deliver."""
@@ -682,10 +656,8 @@ class UsageStatistics(QObject):
 
         def end(state: _State) -> bool:
             had = not state.empty()
-            if state.installation is not None and all(
-                item.installation != state.installation for item in state.deletions
-            ):
-                state.deletions.append(_Deletion(state.installation))
+            if state.installation is not None:
+                state.deletions = with_deletion(state.deletions, state.installation)
             state.installation = None
             state.notes = None
             state.waiting = []
@@ -695,7 +667,7 @@ class UsageStatistics(QObject):
         self._update(end)
         self._release_run()
         self._remove_ended_run_locks()
-        self._schedule_deletions(0)
+        self._deletions.schedule(0)
 
     def _release_run(self) -> None:
         lock, self._run_lock, self._run = self._run_lock, None, None
@@ -947,16 +919,12 @@ class UsageStatistics(QObject):
         if not self._state.waiting:
             return
         item = self._state.waiting[0]
-        body = json.dumps(item.report).encode("utf-8")
+        report = item.report
         opener = self._opener
 
         def work(task: Task) -> bool:
             """Send the report; whether it needs no further try."""
-            status = send(
-                USAGE_REPORT_URL, body, _headers(), opener=opener,
-                max_bytes=USAGE_ANSWER_MAX_BYTES, timeout=USAGE_SEND_TIMEOUT_S,
-            )
-            return _finished(status, "Usage report")
+            return finished(post(USAGE_REPORT_URL, report, opener), "Usage report")
 
         # The task announces its end on its own thread; bound methods of
         # this object are called on the main thread, where it lives.
@@ -983,93 +951,18 @@ class UsageStatistics(QObject):
     def _on_report_cancelled(self) -> None:
         self._report_item, self._report_task = None, None
 
-    def _schedule_deletions(self, delay_s: float) -> None:
-        """Send the deletion requests after ``delay_s`` seconds, or later
-        if none is due by then."""
-        due = self._deletions_due_in()
-        if due is None:
-            self._deletion_retry.stop()
-        else:
-            self._deletion_retry.start(int(max(delay_s, due) * MS_PER_SECOND))
-
-    def _deletions_due_in(self) -> float | None:
-        """In how many seconds a deletion request is next due; None if
-        there is none."""
-        now = self._now()
-        waits = [_confirm_due_in(item, now) for item in self._state.deletions]
-        return min(waits) if waits else None
-
-    def _send_deletions(self) -> None:
-        """Ask the server to delete the records of each identifier switched off."""
-        if self._deletion_task is not None:
-            return
+    def _kept_deletions(self) -> list[Deletion]:
         self._update(lambda state: False)
-        now = self._now()
-        due = [item for item in self._state.deletions if _confirm_due_in(item, now) == 0]
-        if not due:
-            self._schedule_deletions(0)
-            return
-        opener = self._opener
+        return self._state.deletions
 
-        def work(task: Task) -> tuple[list[tuple[_Deletion, bool]], bool]:
-            """Send each request. Return each answered, with whether it is
-            ended (delivered a second time, or refused as it is), and
-            whether every request was answered."""
-            answered: list[tuple[_Deletion, bool]] = []
-            for item in due:
-                if task.is_cancelled():
-                    break
-                body = json.dumps({"installation": item.installation}).encode("utf-8")
-                try:
-                    status = send(
-                        USAGE_DELETE_URL, body, _headers(), opener=opener,
-                        max_bytes=USAGE_ANSWER_MAX_BYTES, timeout=USAGE_SEND_TIMEOUT_S,
-                    )
-                except DownloadError as exc:
-                    logger.info("Deletion request not delivered, to be tried again: %s", exc)
-                    break
-                if not _finished(status, "Deletion request"):
-                    break
-                accepted = _HTTP_OK_FIRST <= status <= _HTTP_OK_LAST
-                answered.append((item, item.first_delivered is not None or not accepted))
-            return answered, len(answered) == len(due)
+    def _note_deletions(self, answered: Answered, now: datetime) -> None:
+        def note(state: _State) -> bool:
+            kept = note_answered(state.deletions, answered, now)
+            changed = kept != state.deletions
+            state.deletions = kept
+            return changed
 
-        task = Task(work, (DownloadError,), self)
-        task.succeeded.connect(self._on_deletions_answered)
-        task.failed.connect(self._on_deletions_failed)
-        task.cancelled.connect(self._on_deletions_failed)
-        self._deletion_task = task
-        task.start()
-
-    def _on_deletions_answered(self, answer: object) -> None:
-        self._deletion_task = None
-        answered, complete = answer if isinstance(answer, tuple) else ([], False)
-        if answered:
-            now = self._now()
-            self._update(lambda state: _note_answered(state, answered, now))
-        # Those delivered once are next due a while later; one not
-        # delivered is tried again in an hour.
-        self._schedule_deletions(0 if complete else USAGE_DELETION_RETRY_S)
-
-    def _on_deletions_failed(self, *_: object) -> None:
-        self._deletion_task = None
-        self._schedule_deletions(USAGE_DELETION_RETRY_S)
-
-
-def _headers() -> dict[str, str]:
-    return {"User-Agent": user_agent(), "Content-Type": "application/json"}
-
-
-def _finished(status: int, what: str) -> bool:
-    """Whether an answer means the request needs no further try."""
-    if _HTTP_OK_FIRST <= status <= _HTTP_OK_LAST:
-        return True
-    if _HTTP_REFUSED_FIRST <= status <= _HTTP_REFUSED_LAST and status != _HTTP_TOO_MANY:
-        # Refused as it is: sending it again would not help.
-        logger.warning("%s refused by the server (%d)", what, status)
-        return True
-    logger.info("%s not accepted now (%d), to be tried again", what, status)
-    return False
+        self._update(note)
 
 
 def _remove_waiting(state: _State, day: date, installation: object) -> bool:
@@ -1085,33 +978,6 @@ def _remove_waiting(state: _State, day: date, installation: object) -> bool:
 def _sendable(name: str) -> str:
     """A name of the system as a report may hold it."""
     return name if _TOKEN.fullmatch(name) is not None else _OTHER
-
-
-def _confirm_due_in(item: _Deletion, now: datetime) -> float:
-    """In how many seconds ``item`` is next to be delivered: at once if it
-    has not been yet, or if the clock was set back since it was."""
-    if item.first_delivered is None or item.first_delivered > now:
-        return 0
-    waited = (now - item.first_delivered).total_seconds()
-    return max(0.0, USAGE_DELETION_CONFIRM_AFTER_S - waited)
-
-
-def _note_answered(state: _State, answered: list[tuple[_Deletion, bool]], now: datetime) -> bool:
-    """Note the answers to deletion requests: an ended request is
-    forgotten, a first delivery is remembered."""
-    ended = {item.installation for item, done in answered if done}
-    delivered = {item.installation for item, done in answered if not done}
-    kept: list[_Deletion] = []
-    for item in state.deletions:
-        if item.installation in ended:
-            continue
-        if item.installation in delivered and item.first_delivered is None:
-            item = _Deletion(item.installation, now)
-        # Otherwise another window delivered it first in the meantime.
-        kept.append(item)
-    changed = kept != state.deletions
-    state.deletions = kept
-    return changed
 
 
 def _listed(value: object) -> list[str]:

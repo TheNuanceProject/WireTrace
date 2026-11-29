@@ -119,7 +119,7 @@ def test_the_least_recently_used_port_is_forgotten_first(memory: PortMemory) -> 
     assert memory.get("NEW") is not None
 
 
-@pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"text"', "{", "[" * 100_000])
+@pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"text"', "{", pytest.param("[" * 100_000, id="nested too deep")])
 def test_unreadable_stored_data_is_ignored(config: FakeConfig, stored: str) -> None:
     config.set(SECTION, KEY, stored)
     memory = PortMemory(config)

@@ -203,11 +203,11 @@ class TestDelimitedParser:
         assert p.extract("1,2") is None  # too few
         assert p.extract("1,2,3,4") is None  # too many
 
-    def test_extract_rejects_empty_token(self):
-        """Missing values ``25,,1013`` are rejected (no plot point)."""
+    def test_extract_skips_only_an_empty_token(self):
+        """A missing value in ``25,,1013`` is missing for its column only."""
         p = DelimitedParser()
         p.detect([f"{i},{i + 1},{i + 2}" for i in range(10)])
-        assert p.extract("25,,1013") is None
+        assert p.extract("25,,1013") == {"ch0": 25.0, "ch2": 1013.0}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

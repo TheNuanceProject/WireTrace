@@ -187,37 +187,38 @@ def build_envelope(payload: bytes, signatures: Sequence[tuple[str, bytes]]) -> b
     return (json.dumps(envelope, indent=2) + "\n").encode(_ENCODING)
 
 
-def _decode_field(value: object, name: str) -> bytes:
+def _decode_field(value: object, name: str, document: str) -> bytes:
     if not isinstance(value, str):
-        raise ManifestError(f"the manifest has no {name}")
+        raise ManifestError(f"the {document} has no {name}")
     try:
         return base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ManifestError(f"the manifest's {name} is not valid base64") from exc
+        raise ManifestError(f"the {document}'s {name} is not valid base64") from exc
 
 
-def verify_envelope(data: bytes, trusted_keys: Sequence[bytes]) -> bytes:
+def verify_envelope(data: bytes, trusted_keys: Sequence[bytes], *, document: str = "manifest") -> bytes:
     """Return the payload of ``data`` if a trusted key signed it.
 
     One valid signature from one trusted key is enough, so a release can
     be signed with the spare key when the working key is not available.
+    ``document`` names what ``data`` is in the errors.
 
     Raises:
         ManifestError: no trusted key signed the payload, or ``data`` is
             not an envelope.
     """
     if not trusted_keys:
-        raise ManifestError("this build holds no key to verify updates with")
+        raise ManifestError(f"this build holds no key to verify the {document} with")
     if len(data) > UPDATE_MANIFEST_MAX_BYTES:
-        raise ManifestError("the manifest is larger than a manifest can be")
+        raise ManifestError(f"the {document} is larger than a {document} can be")
     try:
         envelope = json.loads(data.decode(_ENCODING))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise ManifestError("the manifest is not a signed envelope") from exc
+        raise ManifestError(f"the {document} is not a signed envelope") from exc
     if not isinstance(envelope, dict) or not isinstance(envelope.get("signatures"), list):
-        raise ManifestError("the manifest is not a signed envelope")
+        raise ManifestError(f"the {document} is not a signed envelope")
 
-    payload = _decode_field(envelope.get("payload"), "payload")
+    payload = _decode_field(envelope.get("payload"), "payload", document)
     keys = {key_id(key): key for key in trusted_keys}
     for entry in envelope["signatures"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
@@ -227,14 +228,14 @@ def verify_envelope(data: bytes, trusted_keys: Sequence[bytes]) -> bytes:
         # An entry that is not a valid signature is passed over, so that
         # one bad entry cannot hide a good one that follows it.
         try:
-            signature = _decode_field(entry.get("signature"), "signature")
+            signature = _decode_field(entry.get("signature"), "signature", document)
             if len(signature) != _SIGNATURE_BYTES:
                 continue
             Ed25519PublicKey.from_public_bytes(keys[entry["key"]]).verify(signature, payload)
         except (ManifestError, InvalidSignature):
             continue
         return payload
-    raise ManifestError("the manifest is not signed by a trusted key")
+    raise ManifestError(f"the {document} is not signed by a trusted key")
 
 
 # ── The payload ──────────────────────────────────────────────────────────

@@ -51,6 +51,9 @@
 #ifndef UpdateOption
   #error Not given: UpdateOption. Compile through build/build.py.
 #endif
+#ifndef UpdateExplanation
+  #error Not given: UpdateExplanation. Compile through build/build.py.
+#endif
 #ifndef ChoicesFile
   #error Not given: ChoicesFile. Compile through build/build.py.
 #endif
@@ -59,6 +62,9 @@
 #endif
 #ifndef ChoicesKey
   #error Not given: ChoicesKey. Compile through build/build.py.
+#endif
+#ifndef RetiredChoicesKey
+  #error Not given: RetiredChoicesKey. Compile through build/build.py.
 #endif
 
 [Setup]
@@ -116,12 +122,17 @@ MinVersion=10.0.17763
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+SelectTasksLabel2=Choose what Setup does while installing {#AppName}, then click Next.%n%nIf you choose to check for new versions automatically: {#UpdateExplanation} You can change this at any time in Preferences.
+
 [Tasks]
-Name: "desktopicon";   Description: "Create a desktop shortcut";    GroupDescription: "Additional shortcuts:"
-Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "Additional shortcuts:"; Flags: checkedonce
-; Ticked unless the person installing unticks it. Not offered again when
-; an installation that already holds a choice is updated.
-Name: "updatecheck";   Description: "{#UpdateOption}";          GroupDescription: "Updates:"; Check: not AlreadyChosen
+Name: "desktopicon";      Description: "Create a desktop shortcut";    GroupDescription: "Additional shortcuts:"
+Name: "startmenuicon";    Description: "Create a Start Menu shortcut"; GroupDescription: "Additional shortcuts:"; Flags: checkedonce
+; Unticked until the person installing ticks it, and named apart from the
+; task earlier versions offered, so a choice made there is never shown as
+; this one's. Offered once: not again when an installation that already
+; holds this choice is updated.
+Name: "automaticupdates"; Description: "{#UpdateOption}";              GroupDescription: "Updates:"; Flags: unchecked; Check: not AlreadyChosen
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -132,10 +143,10 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}";      Tasks: st
 Name: "{autodesktop}\{#AppName}";     Filename: "{app}\{#AppExeName}"; Comment: "{#AppDescription}"; Tasks: desktopicon
 
 [INI]
-; What was chosen about update checks. The application takes it over on
-; its first start.
-Filename: "{app}\{#ChoicesFile}"; Section: "{#ChoicesSection}"; Key: "{#ChoicesKey}"; String: "true";  Tasks: updatecheck;     Check: ShouldRecordChoice
-Filename: "{app}\{#ChoicesFile}"; Section: "{#ChoicesSection}"; Key: "{#ChoicesKey}"; String: "false"; Tasks: not updatecheck; Check: ShouldRecordChoice
+; What was chosen about automatic update checks. The application takes
+; it over at its first start.
+Filename: "{app}\{#ChoicesFile}"; Section: "{#ChoicesSection}"; Key: "{#ChoicesKey}"; String: "true";  Tasks: automaticupdates;     Check: ShouldRecordChoice
+Filename: "{app}\{#ChoicesFile}"; Section: "{#ChoicesSection}"; Key: "{#ChoicesKey}"; String: "false"; Tasks: not automaticupdates; Check: ShouldRecordChoice
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent unchecked
@@ -152,17 +163,24 @@ begin
   Result := AddBackslash(WizardDirValue) + '{#ChoicesFile}';
 end;
 
-// An installation that already holds a choice is being updated: the
+// An installation that already holds this choice is being updated: the
 // option is not offered and the choice is left as it is. A silent
 // installation records nothing, so the setting keeps its default.
 function AlreadyChosen: Boolean;
 begin
-  Result := FileExists(ChoicesPath);
+  Result := IniKeyExists('{#ChoicesSection}', '{#ChoicesKey}', ChoicesPath);
 end;
 
 function ShouldRecordChoice: Boolean;
 begin
   Result := (not WizardSilent) and (not AlreadyChosen);
+end;
+
+// The choice an earlier version recorded is no longer read.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    DeleteIniEntry('{#ChoicesSection}', '{#RetiredChoicesKey}', ChoicesPath);
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;

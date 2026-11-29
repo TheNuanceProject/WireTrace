@@ -100,9 +100,10 @@ Website: [thenuanceproject.com/projects/wiretrace](https://thenuanceproject.com/
 - **Commands.** Send to the device, with history and saved commands on
   shortcuts.
 - **Light and dark themes**, or the system's.
-- **Verified updates.** A new version is accepted only if it is signed
-  by the maintainer, and installed only when you choose. Help returns
-  to the previous version the same way.
+- **Verified updates.** Checking for new versions automatically is your
+  choice. A new version is accepted only if it is signed by the
+  maintainer, and installed only when you choose. Help returns to the
+  previous version the same way.
 - **A diagnostic log** of WireTrace's own events stays on your
   computer, never device data and never sent. Help copies a summary to
   paste into a report.
@@ -170,8 +171,8 @@ python main.py
 ### Uninstall
 
 If you share usage statistics, first switch them off in Preferences,
-under Updates and privacy. WireTrace then asks the server to delete
-every report it sent.
+under Updates and privacy, while online. WireTrace then asks the server
+to delete every report it sent.
 
 - **Windows.** In Windows Settings, under Apps, choose WireTrace and
   Uninstall.

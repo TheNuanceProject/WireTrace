@@ -115,9 +115,19 @@ def test_no_hidden_direction_or_line_characters_in_source_text(path: Path) -> No
     assert not found, "\n".join(found)
 
 
-def test_the_documents_state_the_update_check_interval_of_the_code() -> None:
+def test_no_text_for_users_states_how_often_updates_are_checked() -> None:
     from app.constants import UPDATE_CHECK_INTERVAL_HOURS
+    from ui.tour.chapters import CHAPTERS, WHATS_NEW
+    from version import UPDATE_CHECK_EXPLANATION
 
-    stated = f"every {UPDATE_CHECK_INTERVAL_HOURS} hours"
-    for name in ("PRIVACY.md", "CHANGELOG.md"):
-        assert stated in (ROOT / name).read_text(encoding="utf-8"), name
+    interval = f"{UPDATE_CHECK_INTERVAL_HOURS} hours"
+    texts = {
+        name: (ROOT / name).read_text(encoding="utf-8")
+        for name in ("PRIVACY.md", "README.md", "resources/help/user_guide.html")
+    }
+    texts["version.py"] = UPDATE_CHECK_EXPLANATION
+    texts["tour"] = " ".join(
+        step.text for chapter in (*CHAPTERS, *WHATS_NEW.values()) for step in chapter.steps
+    )
+    for name, text in texts.items():
+        assert interval not in text and "UPDATE_CHECK_INTERVAL_HOURS" not in text, name

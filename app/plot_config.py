@@ -64,11 +64,14 @@ class PlotConfig:
 
     ``mode`` is ``"auto"`` for auto-detect or ``"manual"`` for
     user-declared regex. ``pattern`` is required iff mode is manual.
+    ``decimal_comma`` says the board writes numbers with a decimal comma
+    (``3,5``), in either mode.
     """
 
     name: str
     mode: str  # "auto" | "manual"
     pattern: str = ""
+    decimal_comma: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in ("auto", "manual"):
@@ -96,10 +99,14 @@ class PlotConfig:
         """
         return self.name == AUTO_PROFILE_NAME
 
-    def to_dict(self) -> dict[str, str]:
-        out: dict[str, str] = {"name": self.name, "mode": self.mode}
+    def to_dict(self) -> dict[str, str | bool]:
+        out: dict[str, str | bool] = {"name": self.name, "mode": self.mode}
         if self.mode == "manual":
             out["pattern"] = self.pattern
+        # Written only when on, so a profile without it reads the same in
+        # a version that does not know it.
+        if self.decimal_comma:
+            out["decimal_comma"] = True
         return out
 
     @classmethod
@@ -107,17 +114,18 @@ class PlotConfig:
         name = str(data.get("name", "")).strip()
         mode = str(data.get("mode", "auto")).strip().lower()
         pattern = str(data.get("pattern", ""))
-        return cls(name=name, mode=mode, pattern=pattern)
+        decimal_comma = data.get("decimal_comma", False) is True
+        return cls(name=name, mode=mode, pattern=pattern, decimal_comma=decimal_comma)
 
     @classmethod
-    def auto(cls, name: str = AUTO_PROFILE_NAME) -> PlotConfig:
+    def auto(cls, name: str = AUTO_PROFILE_NAME, decimal_comma: bool = False) -> PlotConfig:
         """Construct an auto-mode profile."""
-        return cls(name=name, mode="auto", pattern="")
+        return cls(name=name, mode="auto", pattern="", decimal_comma=decimal_comma)
 
     @classmethod
-    def manual(cls, name: str, pattern: str) -> PlotConfig:
+    def manual(cls, name: str, pattern: str, decimal_comma: bool = False) -> PlotConfig:
         """Construct a manual-mode profile."""
-        return cls(name=name, mode="manual", pattern=pattern)
+        return cls(name=name, mode="manual", pattern=pattern, decimal_comma=decimal_comma)
 
 
 # ── Profile store ───────────────────────────────────────────────────────────
@@ -202,13 +210,14 @@ class PlotProfileStore:
         """Add or update a profile in place.
 
         The built-in Auto-detect profile cannot be replaced with a
-        manual config (would break the contract), but its presence
-        in the store is preserved by this method either way.
+        manual config or one with a decimal comma (would break the
+        contract), but its presence in the store is preserved by this
+        method either way.
         """
         self._load()
-        if profile.name == AUTO_PROFILE_NAME and profile.mode != "auto":
+        if profile.name == AUTO_PROFILE_NAME and (profile.mode != "auto" or profile.decimal_comma):
             raise ValueError(
-                f"The built-in {AUTO_PROFILE_NAME!r} profile must remain in auto mode.",
+                f"The built-in {AUTO_PROFILE_NAME!r} profile must remain plain auto-detect.",
             )
 
         for i, existing in enumerate(self._state.profiles):

@@ -77,6 +77,8 @@ class PlotWindow(QWidget):
         """Put ``view`` in the window, above the footer."""
         self._view = view
         self._layout.insertWidget(0, view, 1)
+        # The window's own title bar closes it.
+        view.show_close_button(False)
         view.show()
         self._show_summary()
         self._refresh.start()
@@ -87,6 +89,7 @@ class PlotWindow(QWidget):
         self._refresh.stop()
         if view is not None:
             self._layout.removeWidget(view)
+            view.show_close_button(True)
         return view
 
     def hasHeightForWidth(self) -> bool:

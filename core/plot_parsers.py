@@ -48,7 +48,7 @@ from typing import ClassVar, Protocol
 import regex
 
 from app.constants import PLOT_REGEX_TIMEOUT_SECONDS, STRUCTURE_KEY_MAX_LENGTH
-from core.structure import enough_lines_match, select_common_keys
+from core.structure import KEY_PATTERN, enough_lines_match, select_common_keys
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -58,6 +58,21 @@ def _try_parse_float(s: str) -> float | None:
         return float(s)
     except (TypeError, ValueError):
         return None
+
+
+def parse_number(text: str, decimal_comma: bool) -> float | None:
+    """The number ``text`` holds, or None.
+
+    With ``decimal_comma``, a comma is the decimal mark (``3,5`` is
+    three and a half) and a point is not part of a number, so ``3.5`` is
+    not read rather than read as 3. Without it, a point is the decimal
+    mark, as Python reads numbers.
+    """
+    if not decimal_comma:
+        return _try_parse_float(text)
+    if "." in text:
+        return None
+    return _try_parse_float(text.replace(",", "."))
 
 
 # ── Parser Protocol ──────────────────────────────────────────────────────────
@@ -206,18 +221,22 @@ class KvParser:
 
     name: ClassVar[str] = "kv"
 
-    # Key: word characters, possibly with internal spaces.
+    # Key: by the rule the CSV log uses (``core.structure.KEY_PATTERN``).
     # Value: optional sign, digits with optional decimal/exponent.
-    # A key starts at the beginning of a word and has a bounded length,
-    # so the time spent on a line grows with the line's length and not
-    # with its square. This parser runs on the GUI thread.
+    # This parser runs on the GUI thread.
     _KV_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
-        rf"(?<!\w)(\w[\w ]{{0,{STRUCTURE_KEY_MAX_LENGTH - 1}}}?)"
-        r"\s*[:=]\s*([+-]?\d+\.?\d*(?:[eE][+-]?\d+)?)",
+        rf"{KEY_PATTERN}\s*[:=]\s*([+-]?\d+\.?\d*(?:[eE][+-]?\d+)?)",
+    )
+    # With a decimal comma: the comma is the decimal mark, and a number
+    # followed by a point or more digits is not a number of this form.
+    _KV_COMMA_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
+        rf"{KEY_PATTERN}\s*[:=]\s*([+-]?\d+(?:,\d+)?(?:[eE][+-]?\d+)?)(?![.\d])",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, decimal_comma: bool = False) -> None:
         self._columns: list[str] = []
+        self._decimal_comma = decimal_comma
+        self._pattern = self._KV_COMMA_PATTERN if decimal_comma else self._KV_PATTERN
 
     @property
     def columns(self) -> list[str]:
@@ -229,7 +248,7 @@ class KvParser:
 
         per_line_keys: list[list[str]] = []
         for line in sample:
-            matches = self._KV_PATTERN.findall(line)
+            matches = self._pattern.findall(line)
             if matches:
                 per_line_keys.append([k.strip() for k, _ in matches])
 
@@ -242,14 +261,14 @@ class KvParser:
     def extract(self, line: str) -> dict[str, float] | None:
         if not self._columns:
             return None
-        matches = self._KV_PATTERN.findall(line)
+        matches = self._pattern.findall(line)
         if not matches:
             return None
         result: dict[str, float] = {}
         for key, val_str in matches:
             key = key.strip()
             if key in self._columns:
-                f = _try_parse_float(val_str)
+                f = parse_number(val_str, self._decimal_comma)
                 if f is not None:
                     result[key] = f
         return result if result else None
@@ -264,14 +283,22 @@ class KvParser:
 class DelimitedParser:
     """Parses positional numeric values with an auto-detected delimiter.
 
-    Tries comma, tab, semicolon, pipe, and any-whitespace in order.
-    A delimiter wins if enough sample lines split into the same count
-    (>= 2) of all-numeric tokens. Explicit delimiters beat
-    whitespace on ties to favor structured CSV-style streams.
+    Tries comma, tab, semicolon, pipe, and any-whitespace in order (no
+    comma when numbers use a decimal comma). A delimiter wins if enough
+    sample lines split into the same count (at least 2) of fields, each
+    a number or empty, with at least one number; explicit delimiters
+    beat whitespace on ties to favour structured CSV-style streams.
+    Failing that, a line of one number alone is a single value.
 
-    Columns are auto-named ``ch0``, ``ch1``, ... by default. The pipeline
-    can call ``set_column_names`` to override these (used when a
-    ``plt!Name1,Name2,...`` config line is detected upstream).
+    An empty field is no value for its position only: the line's other
+    values are still read, and a delimiter at the end of a line is an
+    empty last field. A position that is empty on every line looked at
+    holds no value and is not a column.
+
+    Columns are named by their position, ``ch0``, ``ch1``, ... (a
+    position that is never filled keeps its number unused). The
+    pipeline can call ``set_column_names`` to override these (used when
+    a ``plt!Name1,Name2,...`` config line is detected upstream).
     """
 
     name: ClassVar[str] = "delimited"
@@ -280,10 +307,17 @@ class DelimitedParser:
     _DELIMITERS: ClassVar[tuple[str, ...]] = (",", "\t", ";", "|")
     # Sentinel for "any-whitespace" mode (lower priority).
     _WHITESPACE: ClassVar[str] = "\x00WS\x00"
+    # Sentinel for a line of one number alone (lowest priority).
+    _SINGLE: ClassVar[str] = "\x00ONE\x00"
 
-    def __init__(self) -> None:
+    def __init__(self, decimal_comma: bool = False) -> None:
+        self._decimal_comma = decimal_comma
         self._columns: list[str] = []
-        self._delimiter: str | None = None  # None = whitespace, else explicit
+        # The delimiter found, or a sentinel, and the number of fields.
+        self._delimiter: str = self._WHITESPACE
+        self._field_count = 0
+        # The positions of the fields that hold values, in order.
+        self._positions: list[int] = []
 
     @property
     def columns(self) -> list[str]:
@@ -293,66 +327,86 @@ class DelimitedParser:
         if not sample:
             return None
 
-        candidates: list[str] = [*self._DELIMITERS, self._WHITESPACE]
-        # best is (votes, prefer_explicit, delim, count)
-        best: tuple[int, int, str, int] | None = None
+        explicit = tuple(d for d in self._DELIMITERS if not (self._decimal_comma and d == ","))
+        # best is (votes, prefer_explicit, delim, count, positions)
+        best: tuple[int, int, str, int, list[int]] | None = None
 
-        for delim in candidates:
-            split_lines: list[list[str]] = []
-            for line in sample:
-                tokens = self._split(line, delim)
-                if len(tokens) < 2:
-                    continue
-                if any(t == "" for t in tokens):
-                    continue
-                if not all(_try_parse_float(t) is not None for t in tokens):
-                    continue
-                split_lines.append(tokens)
-
+        for delim in (*explicit, self._WHITESPACE):
+            split_lines = [
+                fields for line in sample
+                if len(fields := self._split(line, delim)) >= 2 and self._is_reading(fields)
+            ]
             if not enough_lines_match(len(split_lines), len(sample)):
                 continue
 
-            # Most common token count wins for this delimiter
-            counts = Counter(len(tokens) for tokens in split_lines)
+            # Most common field count wins for this delimiter
+            counts = Counter(len(fields) for fields in split_lines)
             most_common_count, votes = counts.most_common(1)[0]
-            if most_common_count < 2:
-                continue
             if not enough_lines_match(votes, len(sample)):
                 continue
 
+            positions = [
+                index for index in range(most_common_count)
+                if any(fields[index] != "" for fields in split_lines if len(fields) == most_common_count)
+            ]
             prefer_explicit = 0 if delim == self._WHITESPACE else 1
-            score = (votes, prefer_explicit, delim, most_common_count)
-            if best is None or score > best:
-                best = score
+            candidate = (votes, prefer_explicit, delim, most_common_count, positions)
+            if best is None or candidate[:4] > best[:4]:
+                best = candidate
 
         if best is None:
-            return None
+            alone = [line for line in sample if self._number(line.strip()) is not None]
+            if not enough_lines_match(len(alone), len(sample)):
+                return None
+            best = (len(alone), 0, self._SINGLE, 1, [0])
 
-        _, _, delim, count = best
-        self._delimiter = None if delim == self._WHITESPACE else delim
-        self._columns = [f"ch{i}" for i in range(count)]
+        _, _, self._delimiter, self._field_count, self._positions = best
+        self._columns = [f"ch{index}" for index in self._positions]
         return list(self._columns)
 
     def extract(self, line: str) -> dict[str, float] | None:
         if not self._columns:
             return None
-        tokens = self._split(line, self._delimiter or self._WHITESPACE)
-        if len(tokens) != len(self._columns):
+        if self._delimiter == self._SINGLE:
+            value = self._number(line.strip())
+            return None if value is None else {self._columns[0]: value}
+        fields = self._split(line, self._delimiter)
+        if len(fields) != self._field_count:
             return None
         result: dict[str, float] = {}
-        for col, tok in zip(self._columns, tokens, strict=False):
-            if tok == "":
+        for column, index in zip(self._columns, self._positions, strict=True):
+            field = fields[index]
+            if field == "":
+                continue
+            value = self._number(field)
+            if value is None:
+                # A field that is not a number: the line is not a reading
+                # of this form, and its positions cannot be trusted.
                 return None
-            f = _try_parse_float(tok)
-            if f is None:
-                return None
-            result[col] = f
-        return result
+            result[column] = value
+        return result or None
 
     def set_column_names(self, names: list[str]) -> None:
-        # Positional: overrides apply if the count matches.
-        if len(names) == len(self._columns):
+        """Name the columns: one name per column, or one per field of the
+        line (a field that never holds a value then keeps its name unused)."""
+        if len(names) == len(self._positions):
             self._columns = list(names)
+        elif len(names) == self._field_count:
+            self._columns = [names[index] for index in self._positions]
+
+    def _number(self, text: str) -> float | None:
+        return parse_number(text, self._decimal_comma) if text else None
+
+    def _is_reading(self, fields: list[str]) -> bool:
+        """Every field is a number or empty, and at least one is a number."""
+        numbers = 0
+        for field in fields:
+            if field == "":
+                continue
+            if self._number(field) is None:
+                return False
+            numbers += 1
+        return numbers > 0
 
     @staticmethod
     def _split(line: str, delim: str) -> list[str]:
@@ -400,7 +454,8 @@ class RegexParser:
 
     name: ClassVar[str] = "regex"
 
-    def __init__(self, pattern: str) -> None:
+    def __init__(self, pattern: str, decimal_comma: bool = False) -> None:
+        self._decimal_comma = decimal_comma
         if not isinstance(pattern, str) or not pattern.strip():
             raise RegexParserError("Pattern is empty.")
         try:
@@ -438,6 +493,11 @@ class RegexParser:
         return self._pattern
 
     @property
+    def decimal_comma(self) -> bool:
+        """Whether a comma is the decimal mark in captured numbers."""
+        return self._decimal_comma
+
+    @property
     def columns(self) -> list[str]:
         return list(self._columns)
 
@@ -456,9 +516,8 @@ class RegexParser:
         """
         return self._compiled.search(line, timeout=PLOT_REGEX_TIMEOUT_SECONDS)
 
-    @staticmethod
     def _match_to_values(
-        match: regex.Match, columns: list[str],
+        self, match: regex.Match, columns: list[str],
     ) -> dict[str, float] | None:
         """Reduce a match to its numeric named-group captures."""
         out: dict[str, float] = {}
@@ -466,7 +525,7 @@ class RegexParser:
             captured = match.group(name)
             if captured is None:
                 continue
-            v = _try_parse_float(captured.strip())
+            v = parse_number(captured.strip(), self._decimal_comma)
             if v is not None:
                 out[name] = v
         return out if out else None
@@ -561,8 +620,9 @@ class ParserPipeline:
          - auto mode otherwise. All sample lines are considered.
       3. Try each parser in priority order. The first one that
          succeeds wins.
-      4. If a column-name override was captured and the count matches,
-         apply it to the chosen parser via ``set_column_names``.
+      4. If a column-name override was captured, offer it to the chosen
+         parser via ``set_column_names``, which applies it when the
+         names fit (see each parser).
 
     Extraction flow:
       - In prefix mode: lines without a prefix return None (not for
@@ -581,11 +641,11 @@ class ParserPipeline:
         r"^plt\d*\s*!\s*(.+?)\s*$", re.IGNORECASE,
     )
 
-    def __init__(self) -> None:
+    def __init__(self, decimal_comma: bool = False) -> None:
         self._parsers: list[Parser] = [
             JsonParser(),
-            KvParser(),
-            DelimitedParser(),
+            KvParser(decimal_comma),
+            DelimitedParser(decimal_comma),
         ]
         self._active: Parser | None = None
         self._prefix_mode = False
@@ -639,8 +699,8 @@ class ParserPipeline:
         for parser in self._parsers:
             cols = parser.detect(inner_sample)
             if cols is not None:
-                if self._column_names_override and \
-                        len(self._column_names_override) == len(cols):
+                if self._column_names_override:
+                    # Each parser decides whether the names fit it.
                     parser.set_column_names(self._column_names_override)
                     cols = parser.columns
                 self._active = parser

@@ -22,6 +22,7 @@ from updater.manifest import (
     expected_file_name,
     key_id,
 )
+from version import UPDATE_COUNTED_CHECK_URL, UPDATE_MANIFEST_URL
 
 #: When the manifests of the tests were signed, unless a test says otherwise.
 SIGNED_AT = datetime(2026, 10, 1, 9, 0, tzinfo=timezone.utc)
@@ -79,6 +80,7 @@ class _Answer(io.BytesIO):
     def __init__(self, body: bytes, headers: Mapping[str, str]) -> None:
         super().__init__(body)
         self.headers = dict(headers)
+        self.status = 200
 
 
 class FakeServer:
@@ -93,14 +95,18 @@ class FakeServer:
         self.headers: dict[str, str] = {}
         self.requests: list[urllib.request.Request] = []
         self.error: Exception | None = None
+        #: Addresses answered with another's page, as the update server
+        #: answers a counted check with the manifest.
+        self.answered_as: dict[str, str] = {UPDATE_COUNTED_CHECK_URL: UPDATE_MANIFEST_URL}
 
     def open(self, request: urllib.request.Request, timeout: float) -> _Answer:
         self.requests.append(request)
         if self.error is not None:
             raise self.error
-        if request.full_url not in self.pages:
+        url = self.answered_as.get(request.full_url, request.full_url)
+        if url not in self.pages:
             raise OSError(f"HTTP Error 404: {request.full_url}")
-        return _Answer(self.pages[request.full_url], self.headers)
+        return _Answer(self.pages[url], self.headers)
 
     def sent(self, name: str) -> list[str | None]:
         """The value of header ``name`` in each request, in order."""

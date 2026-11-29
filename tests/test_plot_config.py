@@ -123,7 +123,7 @@ class TestProfileStoreInitial:
         assert store.names() == [AUTO_PROFILE_NAME]
         assert store.default_name == AUTO_PROFILE_NAME
 
-    @pytest.mark.parametrize("stored", ["{not json", "[" * 100_000])
+    @pytest.mark.parametrize("stored", ["{not json", pytest.param("[" * 100_000, id="nested too deep")])
     def test_unreadable_profiles_yield_auto_only(self, stored):
         store = PlotProfileStore(FakeConfig({"Plot": {"profiles_json": stored}}))
         assert store.names() == [AUTO_PROFILE_NAME]
@@ -241,10 +241,15 @@ class TestProfileStoreWrite:
     def test_upsert_auto_with_manual_mode_rejected(self):
         cfg = FakeConfig()
         store = PlotProfileStore(cfg)
-        with pytest.raises(ValueError, match="must remain in auto mode"):
+        with pytest.raises(ValueError, match="must remain plain auto-detect"):
             store.upsert(PlotConfig(
                 name=AUTO_PROFILE_NAME, mode="manual", pattern="x",
             ))
+
+    def test_upsert_auto_with_decimal_comma_rejected(self):
+        store = PlotProfileStore(FakeConfig())
+        with pytest.raises(ValueError, match="must remain plain auto-detect"):
+            store.upsert(PlotConfig.auto(AUTO_PROFILE_NAME, decimal_comma=True))
 
     def test_delete_user_profile(self):
         cfg = FakeConfig()

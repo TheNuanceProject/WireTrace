@@ -56,9 +56,6 @@ _REPLACEMENT_PREFIX = ".wiretrace-update-"
 # The installer writes plain text; a byte-order mark is accepted if present.
 _CHOICES_ENCODING = "utf-8-sig"
 
-#: The option as Preferences and the Windows installer word it.
-UPDATE_CHECK_OPTION = f"Check for new versions of {APP_NAME}"
-
 #: Held for as long as the process lives. See ``hold_installer_mutex``.
 _installer_mutex: object | None = None
 
@@ -159,8 +156,8 @@ def installation_lines() -> list[str]:
 
 
 def installer_update_choice() -> bool | None:
-    """What was chosen in the Windows installer about update checks, or
-    None if nothing was chosen there.
+    """What was chosen in the Windows installer about automatic update
+    checks, or None if nothing was chosen there.
 
     The installer writes the choice to a file beside the executable. A
     silent installation, and every other kind of installation, writes

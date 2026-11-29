@@ -526,16 +526,17 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
   <tbody>
     <tr><td>JSON</td><td><code>{"temp": 25.1, "hum": 55}</code></td><td>The names in the line</td></tr>
     <tr><td>Name and value</td><td><code>Temperature: 22.4, Humidity: 55</code><br><code>temp=22.4 hum=55</code></td><td>The names in the line</td></tr>
-    <tr><td>Values only</td><td><code>22.4,55,1013</code><br>separated by commas, tabs, semicolons, bars or spaces</td><td>ch0, ch1, ch2 ...</td></tr>
+    <tr><td>Values only</td><td><code>22.4,55,1013</code><br>separated by commas, tabs, semicolons, bars or spaces, or one number alone on a line</td><td>ch0, ch1, ch2 ...</td></tr>
   </tbody>
 </table>
+<p>A reading may be printed over several lines, such as <code>temp: 23</code> then <code>hum: 53</code>: each value is placed at the time of its own line. In values only, an empty field is a value missing from that line, and a separator at the end of a line is allowed.</p>
 
 <h3>Marking the lines to plot</h3>
 <p>If a device prints both messages and readings, begin the reading lines with <code>plt:</code>. When the plot looks for numbers and finds such a line among the lines it looks at, it plots only the lines that begin with <code>plt:</code>.</p>
 <pre><code>plt: 22.4,55,1013</code></pre>
 <p>To name values that are sent without names, have the device print a line that begins with <code>plt!</code> and lists the names, before its readings:</p>
 <pre><code>plt! Temperature,Humidity,Pressure</code></pre>
-<p>The names are used when there are as many of them as there are values in a line.</p>
+<p>The names are used when there is one for each value, or one for each field of the line.</p>
 <p>The exact rules, with examples for firmware and what is not read, are in the {{see:formats#plot-data|line format reference}}.</p>
 
 <h3>If nothing is found</h3>
@@ -578,6 +579,7 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
 <ul>
   <li><strong>Auto-detect</strong> is the behaviour described above.</li>
   <li><strong>Manual</strong> lets you describe the line with a pattern (a regular expression). Each named group becomes a value: <code>RPM:\s*(?P&lt;RPM&gt;\d+)</code> gives a value named RPM.</li>
+  <li><strong>Decimal comma</strong>, in either mode, is for a board that writes numbers with a comma, as in <code>3,5</code>. A point is then not part of a number, and values only are not separated by commas. Save it as a profile to keep it.</li>
 </ul>
 <p>You do not have to write the pattern yourself:</p>
 <ol>
@@ -588,7 +590,7 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
 </ol>
 <p>A pattern that takes longer than {{const:PLOT_REGEX_TIMEOUT_SECONDS}} seconds on a line cannot be applied, so that a faulty pattern cannot slow the program down.</p>
 <h3>Profiles</h3>
-<p><strong>Save as...</strong> keeps a pattern under a name, so you can use it again. A port remembers the profile it last used. The profile for a port that has none yet is set in Preferences.</p>
+<p><strong>Save as...</strong> keeps the mode, the pattern and the decimal comma under a name, so you can use them again. A port remembers the profile it last used. The profile for a port that has none yet is set in Preferences.</p>
 
 <!-- ─────────────────────────── The board's sessions ────────────────────── -->
 
@@ -752,7 +754,8 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
     <tr><td>Desktop notification</td><td>Show a notification while you work in another application. Off by default.</td></tr>
     <tr><td>Time between alerts</td><td>The least time from one sound or notification to the next; alerts meanwhile come together as one. {{const:ALERT_PAUSE_SECONDS_DEFAULT}} seconds by default.</td></tr>
     <tr><td>Highlights</td><td>Rules</td><td>A text to look for and a colour, one row each. <strong>Add a rule</strong> adds a row; the cross removes one. See <a href="#highlights">Highlight rules</a>.</td></tr>
-    <tr><td rowspan="2">Updates and privacy</td><td>Updates</td><td>Whether {{const:APP_NAME}} looks for a newer version by itself.</td></tr>
+    <tr><td rowspan="3">Updates and privacy</td><td>Updates</td><td>{{const:UPDATE_CHECK_OPTION}}. {{const:UPDATE_CHECK_EXPLANATION}} Off until you turn it on. <span class="menu">Help &gt; Check for updates</span> works either way.</td></tr>
+    <tr><td>Messages</td><td>Whether messages from {{const:APP_AUTHOR}}, such as news of an important fix, are shown. Each is shown once above the tabs and kept in <span class="menu">Help &gt; Messages</span>. Available while automatic update checks are on.</td></tr>
     <tr><td>Usage statistics</td><td>Whether usage statistics are shared. Off unless you switch them on; switching them off deletes them here and on the server. <strong>What is sent</strong> opens the privacy policy.</td></tr>
     <tr><td rowspan="4">Advanced</td><td>Console line limit</td><td>Lines kept on screen, from {{count:MAX_CONSOLE_LINES_MIN}} to {{count:MAX_CONSOLE_LINES_MAX}}. Starts at {{count:MAX_CONSOLE_LINES}}. Older lines stay in the session and the log.</td></tr>
     <tr><td>Screen refresh</td><td>How often new lines are drawn. A larger value eases a slow computer.</td></tr>
@@ -787,7 +790,7 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
 <p>The recording of a session is removed when its tab is closed or connects again.</p>
 
 <h2 id="updates">Updates</h2>
-<p>{{const:APP_NAME}} looks for a new version shortly after it starts and every {{const:UPDATE_CHECK_INTERVAL_HOURS}} hours while it stays open. You can turn this off in Preferences, under Updates and privacy. <span class="menu">Help &gt; Check for updates...</span> checks at once, whatever that setting.</p>
+<p>If you turn on automatic checks, in the Windows installer, from the reminder or in Preferences under Updates and privacy, {{const:APP_NAME}} looks for new versions on its own. <span class="menu">Help &gt; Check for updates...</span> checks at once, whatever that setting.</p>
 <p>A new version is announced by a message, and a button at the right of the status bar, <strong>Update to</strong> and the version, stays until you decide; your work is not interrupted. The button, or <span class="menu">Help &gt; Update to ...</span>, opens the update window: what changed, the size of the download, and the choice to update now, be reminded in {{const:UPDATE_SNOOZE_HOURS}} hours, or skip that version. A skipped version is still offered in the Help menu. Nothing is installed without your choice.</p>
 <p>If the automatic checks have failed for {{const:UPDATE_CHECKS_FAILING_DAYS}} days running, the status bar says since when updates have not been checked, with <strong>Check now</strong>; it goes once a check is answered. If a check or a download fails, a message says what happened and what to do, with <strong>Open the release page</strong>, where every version can be downloaded.</p>
 <p>An update is accepted only if its description is signed by the maintainer of {{const:APP_NAME}}, and the download is used only if it is exactly the file that description names. A description that is not signed, or a file that differs, is refused.</p>
@@ -822,7 +825,7 @@ Bench_COM7_2026-03-14_09-30-00_003.txt</code></pre>
 {{privacy}}
 
 <h2 id="help">Help and problems</h2>
-<p><span class="menu">Help &gt; Report a problem</span> opens the page where problems are reported: <a href="{{const:APP_ISSUES_URL}}">{{const:APP_ISSUES_URL}}</a>. Paste the diagnostic summary into your report (<span class="menu">Help &gt; Copy diagnostic summary</span>): it says which version and system you use and what {{const:APP_NAME}} recorded, never what your devices sent. See <a href="#diagnostic-logs">Diagnostic logs</a>.</p>
+<p><span class="menu">Help &gt; Send feedback...</span> opens the feedback page, where you can report a problem, suggest an idea or write an email: <a href="{{const:APP_FEEDBACK_URL}}">{{const:APP_FEEDBACK_URL}}</a>. Problems are reported at <a href="{{const:APP_ISSUES_URL}}">{{const:APP_ISSUES_URL}}</a>. Paste the diagnostic summary into your report (<span class="menu">Help &gt; Copy diagnostic summary</span>): it says which version and system you use and what {{const:APP_NAME}} recorded, never what your devices sent. See <a href="#diagnostic-logs">Diagnostic logs</a>.</p>
 
 <!-- /document -->
 

@@ -31,7 +31,7 @@ from core.records import COMMAND_PREFIX
 from ui import shortcuts
 from ui.dialogs import preference_pages as pages
 from ui.tour.targets import FEATURE_TARGETS, Target
-from version import APP_NAME
+from version import APP_AUTHOR, APP_NAME
 
 
 class Place(enum.Enum):
@@ -323,8 +323,8 @@ PLOT = Chapter(
         ),
         Step(
             "Configure",
-            "Needed only when values are not found by themselves: capture a pattern from a "
-            "line, and keep it as a profile.",
+            "Needed only when values are not found by themselves, or when the board writes a "
+            "decimal comma: capture a pattern from a line, and keep it as a profile.",
             Target.PLOT_CONFIGURE, Place.PLOT, feature=PLOT_FEATURE,
         ),
         Step(
@@ -439,14 +439,16 @@ SETTINGS = Chapter(
         ),
         Step(
             "Updates",
-            "When a new version is ready, a button at the right of the status bar offers it "
-            "until you install it, skip it or put it off.",
+            "Checking for new versions automatically is your choice, on the Updates and "
+            "privacy page. When a new version is ready, a button at the right of the status "
+            "bar offers it until you install it, skip it or put it off.",
             Target.STATUS_BAR,
         ),
         Step(
             "Help",
             "The user guide ({key:user_guide}), the keyboard shortcuts, checking for updates, "
-            "returning to the previous version, and the diagnostic logs. This tour is here too.",
+            "returning to the previous version, messages, feedback and the diagnostic logs. "
+            "This tour is here too.",
             Target.MENU_HELP, Place.MENU,
         ),
     ),
@@ -460,27 +462,33 @@ CHAPTERS: tuple[Chapter, ...] = (
 #: What each release adds, shown as a chapter of its own, by its release
 #: line (``release_line``), so a release that only fixes keeps the chapter.
 WHATS_NEW: dict[str, Chapter] = {
-    "2.2": Chapter(
-        "whats-new-2.2", "What's new in 2.2",
-        "Updates you will not miss, returning to the previous version, the diagnostic logs.",
+    "2.3": Chapter(
+        "whats-new-2.3", "What's new in 2.3",
+        "Automatic update checks, messages, feedback, more values plotted.",
         (
             Step(
-                "Updates you will not miss",
-                "When a new version is ready, a button at the right of the status bar offers it "
-                "until you install it, skip it or put it off.",
-                Target.STATUS_BAR,
+                "Automatic update checks",
+                "Checking for new versions automatically is yours to turn on, here. New "
+                "versions, security fixes included, then reach you as soon as they are out.",
+                Target.UPDATE_SETTINGS, Place.PREFERENCES, pages.UPDATES_AND_PRIVACY,
             ),
             Step(
-                "Return to the previous version",
-                "If an update does not suit you, this returns you to the version before, "
-                "downloaded and verified as an update is.",
-                Target.MENU_RETURN, Place.MENU,
+                "Messages",
+                f"Short notes from {APP_AUTHOR}, such as news of an important fix, come with "
+                "the automatic update checks. Each is shown once above the tabs and kept here.",
+                Target.MENU_MESSAGES, Place.MENU,
             ),
             Step(
-                "Diagnostic logs",
-                f"{APP_NAME} keeps a log of its own events on this computer. This opens its "
-                "folder; Copy diagnostic summary, below it, copies a summary to include in a report.",
-                Target.MENU_DIAGNOSTIC_LOGS, Place.MENU,
+                "Send feedback",
+                "Opens the feedback page, to report a problem, suggest an idea or write an email.",
+                Target.MENU_FEEDBACK, Place.MENU,
+            ),
+            Step(
+                "More values plotted",
+                "Values printed one name to a line, a line of one number alone and lines with "
+                "an empty field are plotted now. For a board that writes 3,5 for three and a "
+                "half, switch on Decimal comma here.",
+                Target.PLOT_CONFIGURE, Place.PLOT, feature=PLOT_FEATURE,
             ),
         ),
     ),
